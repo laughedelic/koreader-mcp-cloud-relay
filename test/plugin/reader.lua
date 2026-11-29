@@ -65,13 +65,20 @@ relay.onFatalError = function(m) error("fatal: " .. m) end
 relay:setRequestHandler(function(request) return protocol:handleRequest(request) end)
 Memory:setup { relay = relay, tools = tools, is_remote_mode = function() return true end }
 
--- Look at what is sent
+-- Look at what is sent, and make deletions fail on demand: `true` for all,
+-- or a device ID for that device's only
 local bodies = {}
+local failing_deletes = false
 local original = relay.detachedDeviceRequest
 function relay:detachedDeviceRequest(method, path, body, callback, options)
     table.insert(bodies, { method = method, path = path, body = body, options = options })
     print(string.format("reader: -> %s %s (%d bytes)%s%s", method, path, body and #body or 0,
         options and options.blocking and " blocking" or "", options and options.headers and " leaving" or ""))
+    local device = options and options.credentials and options.credentials.device_id or self.device_id
+    if method == "DELETE" and (failing_deletes == true or failing_deletes == device) then
+        print("reader:    (made to fail)")
+        return callback(false, "made to fail by the test", 500)
+    end
     return original(self, method, path, body, callback, options)
 end
 local function status() return Memory:getStatus() or {} end
@@ -258,6 +265,68 @@ Memory:setScope(nil)
 NetworkMgr.up = true
 Memory:onNetworkAvailable()
 waitFor("deferred deletion", deletionDone)
+assert(onRelay().stored == false)
+
+local function deletes()
+    local n = 0
+    for _, sent_body in ipairs(bodies) do if sent_body.method == "DELETE" then n = n + 1 end end
+    return n
+end
+local function owed()
+    local pending = G_reader_settings:readSetting("mcp_memory_pending_delete") or {}
+    local keys = {}
+    for key in pairs(pending) do table.insert(keys, key) end
+    return keys
+end
+
+-- 11. A deletion that fails is tried again by itself, a few times and
+-- further apart. After the last try it stays owed, and the next network
+-- event starts over.
+Memory.DELETE_RETRIES = { 2, 3 }
+Memory:setScope("position")
+waitFor("a save to delete", function() return status().result == "stored" end)
+failing_deletes = true
+local first_try = deletes() + 1
+Memory:setScope(nil)
+assert(deletes() == first_try and status().result == "delete_pending")
+waitFor("the first retry", function() return deletes() == first_try + 1 end, 4)
+waitFor("the second retry", function() return deletes() == first_try + 2 end, 5)
+UIManager:run(nil, 5)
+assert(deletes() == first_try + 2, "no further tries by itself")
+assert(#owed() == 1 and status().result == "delete_pending", "the deletion is still owed")
+failing_deletes = false
+assert(onRelay().stored == true, "the copy is still on the relay")
+Memory:onNetworkAvailable()
+waitFor("the deletion after the network event", deletionDone, 15)
+assert(onRelay().stored == false)
+
+-- 12. Two deletions are owed, for two registrations (as after a device ID
+-- reset while the first deletion was still waiting): each goes out with its
+-- own credentials, and an answer settles only its own
+Memory:setScope("position")
+waitFor("a save to delete", function() return status().result == "stored" end)
+NetworkMgr.up = false
+Memory:setScope(nil)
+local mine = Memory:credentials()
+local other = { relay_url = mine.relay_url, device_id = "testreader-gone" .. os.time(), device_secret = "not-a-secret" }
+Memory:queueDelete(other)
+assert(#owed() == 2, "both deletions are owed")
+failing_deletes = mine.device_id
+NetworkMgr.up = true
+Memory:onNetworkAvailable()
+waitFor("the other registration's deletion", function() return #owed() == 1 end, 15)
+assert(owed()[1]:find(mine.device_id, 1, true), "the answer for the other device left this one's deletion owed")
+assert(status().result == "delete_pending")
+local sent_for = {}
+for _, sent_body in ipairs(bodies) do
+    if sent_body.method == "DELETE" and sent_body.options and sent_body.options.credentials then
+        sent_for[sent_body.options.credentials.device_id] = true
+    end
+end
+assert(sent_for[other.device_id] and sent_for[mine.device_id], "each deletion went out with its own credentials")
+failing_deletes = false
+assert(onRelay().stored == true, "this device's copy is still on the relay")
+waitFor("this device's deletion", deletionDone, 15)
 assert(onRelay().stored == false)
 flag("done")
 print("reader: all reader-side checks passed")

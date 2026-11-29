@@ -7,7 +7,7 @@
 # Needs luajit with luasocket, luasec and lua-cjson (on Debian/Ubuntu:
 # apt install luajit lua-socket lua-sec lua-cjson) and Node 20 or newer.
 # KOReader itself is not needed: its modules are replaced by test/plugin/stubs.
-# Takes about four minutes.
+# Takes about six minutes.
 set -euo pipefail
 
 plugin=${1:?"usage: $0 /path/to/mcp.koplugin [relay URL]"}
