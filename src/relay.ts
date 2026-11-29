@@ -235,6 +235,7 @@ export class MCPRelay implements DurableObject {
   // Offline memory
   private appKeys: Record<string, StoredAppKey> = {};
   private lastSnapshotAt: number = 0;
+  private earlySnapshotUsed = false;
   // Counts deletions, so a save that was under way when one happened
   // doesn't put the copy back
   private snapshotDeletes = 0;
@@ -1047,7 +1048,10 @@ export class MCPRelay implements DurableObject {
     const deletesBefore = this.snapshotDeletes;
 
     const now = Date.now();
-    if (now - this.lastSnapshotAt < MIN_SNAPSHOT_INTERVAL) {
+    // A reader that is leaving (going to sleep) can't wait and try again, so
+    // its last save is let through once between two ordinary saves
+    const early = now - this.lastSnapshotAt < MIN_SNAPSHOT_INTERVAL;
+    if (early && (this.earlySnapshotUsed || request.headers.get("X-Reader-Leaving") !== "1")) {
       const response = this.jsonError("Snapshots are being sent too often", "TOO_MANY_SNAPSHOTS", 429);
       response.headers.set("Retry-After", String(Math.ceil((MIN_SNAPSHOT_INTERVAL - (now - this.lastSnapshotAt)) / 1000)));
       return response;
@@ -1068,7 +1072,12 @@ export class MCPRelay implements DurableObject {
       return this.jsonError("Unsupported snapshot format", "UNSUPPORTED_SNAPSHOT", 400);
     }
 
-    this.lastSnapshotAt = now;
+    if (early) {
+      this.earlySnapshotUsed = true;
+    } else {
+      this.lastSnapshotAt = now;
+      this.earlySnapshotUsed = false;
+    }
     await this.pruneAppKeys(now);
     const recipients: Record<string, JsonWebKey> = {};
     for (const [id, key] of Object.entries(this.appKeys)) recipients[id] = key.jwk;
@@ -1124,9 +1133,11 @@ export class MCPRelay implements DurableObject {
   /** GET /snapshot - Device asks what is stored (never the content) */
   private async handleSnapshotGet(): Promise<Response> {
     const snapshot = await this.loadSnapshot();
-    if (!snapshot) return this.jsonResponse({ stored: false });
+    const enabled = this.snapshotMaxBytes > 0;
+    if (!snapshot) return this.jsonResponse({ stored: false, enabled });
     return this.jsonResponse({
       stored: true,
+      enabled,
       receivedAt: snapshot.receivedAt,
       expiresAt: snapshot.expiresAt,
       bytes: snapshot.bytes,

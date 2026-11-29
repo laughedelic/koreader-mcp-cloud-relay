@@ -196,7 +196,7 @@ There is one snapshot per device (the book that was open last). A new one replac
 
 A reader that is about to sleep or stop adds the header `X-Reader-Leaving: 1` to its last snapshot.
 
-`PUT /snapshot` answers `{stored: true, apps, bytes, expiresAt}`, or `{stored: false, reason: "NO_PAIRED_APPS"}` when no paired app could read it (nothing is kept then). Errors: `413 SNAPSHOT_TOO_LARGE`, `429 TOO_MANY_SNAPSHOTS` (at most one every 15 seconds, with `Retry-After`), `400 UNSUPPORTED_SNAPSHOT`, `403 OFFLINE_MEMORY_DISABLED`. `/register` reports `offlineMemory: {maxBytes, maxRetentionDays}` when the relay offers it.
+`PUT /snapshot` answers `{stored: true, apps, bytes, expiresAt}`, or `{stored: false, reason: "NO_PAIRED_APPS"}` when no paired app could read it (nothing is kept then). Errors: `413 SNAPSHOT_TOO_LARGE`, `429 TOO_MANY_SNAPSHOTS` (at most one every 15 seconds, with `Retry-After`; one save with `X-Reader-Leaving: 1` is let through in between, since a reader going to sleep can't try again), `400 UNSUPPORTED_SNAPSHOT`, `403 OFFLINE_MEMORY_DISABLED`. `/register` reports `offlineMemory: {maxBytes, maxRetentionDays}` when the relay offers it.
 
 **Encryption.** The relay can't read a stored snapshot on its own:
 
@@ -239,7 +239,7 @@ Returns relay info and available endpoints.
 | `/connected-apps/{id}` | DELETE | Disconnect an AI app (revokes its grant and tokens) |
 | `/bye` | POST | The reader is about to sleep or stop: requests get the offline answer at once until it polls again |
 | `/snapshot` | PUT | Save a snapshot of what is being read (see [Offline memory](#offline-memory)) |
-| `/snapshot` | GET | What is saved (`{stored, receivedAt, expiresAt, bytes, scope, apps}`), never the content |
+| `/snapshot` | GET | What is saved (`{stored, enabled, receivedAt, expiresAt, bytes, scope, apps}`), never the content; `enabled` is false when the relay has offline memory turned off |
 | `/snapshot` | DELETE | Delete the saved snapshot |
 
 All device endpoints require the `X-Device-Id` header (except `/register`, which includes `deviceId` in the JSON body).

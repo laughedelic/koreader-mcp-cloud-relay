@@ -262,8 +262,13 @@ async function main() {
   // The reader says goodbye with its last snapshot (as before it sleeps):
   // its open poll is released and the next request is answered at once
   reader.polling = false; // like the plugin, it does not poll again after this
+  // (that last snapshot is let through once, even right after another save)
   res = await reader.snapshot("PUT", SNAPSHOT, { "X-Reader-Leaving": "1" });
-  assert.ok(res.status === 200 || res.status === 429, `status ${res.status}`);
+  assert.equal(res.status, 200);
+  assert.equal((await res.json()).stored, true);
+  await reader.snapshot("PUT", SNAPSHOT, { "X-Reader-Leaving": "1" });
+  res = await reader.snapshot("PUT", SNAPSHOT, { "X-Reader-Leaving": "1" });
+  assert.equal(res.status, 429, "only one early save between two ordinary ones");
   await reader.stop();
   const asked = Date.now();
   result = await second.tool("get_reading_context");

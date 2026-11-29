@@ -58,10 +58,10 @@ result = await app.tool("get_reading_context");
 assert.match(result.text, /on page 125 of 300/);
 flag("background_ok");
 
-await waitFlag("forgotten");
+await waitFlag("forgotten", 180);
 result = await app.tool("get_reading_context");
 assert.match(result.text, /No saved copy of the book is available/);
-await waitFlag("done", 120);
+await waitFlag("done", 180);
 result = await app.tool("get_reading_context");
 assert.match(result.text, /No saved copy of the book is available/);
 console.log("app: all app-side checks passed");

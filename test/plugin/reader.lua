@@ -111,11 +111,12 @@ state.page = 121; Memory:markChanged()
 waitFor("save after page turn", function() return status().page == 121 end)
 assert(#bodies[#bodies].body < 20000)
 
--- 5. The server stops (sleep): the last save waits for the relay and says the reader is leaving
-UIManager:run(nil, 16)
+-- 5. The server stops (sleep) right after a save and one more page turn: the
+-- last save waits for the relay, says the reader is leaving, and is let
+-- through although the previous one was seconds ago
 state.page = 122; Memory:markChanged()
 local before = socket.gettime()
-Memory:leave()
+Memory:leave(true)
 relay:stop()
 print(string.format("reader: leave took %.2fs", socket.gettime() - before))
 assert(status().page == 122, "the last page was saved before sleep")
@@ -143,22 +144,80 @@ NetworkMgr.up = true
 Memory:onNetworkAvailable()
 waitFor("save after WiFi came back", function() return status().page == 131 end)
 
--- 8. Off: the copy is deleted
+-- What the relay holds, as the reader's GET /snapshot tells it
+local function onRelay()
+    local info
+    relay:detachedDeviceRequest("GET", "/snapshot", nil, function(ok, data) assert(ok, tostring(data)); info = data end)
+    waitFor("the relay's answer", function() return info end)
+    return info
+end
+local function puts()
+    local n = 0
+    for _, sent_body in ipairs(bodies) do if sent_body.method == "PUT" then n = n + 1 end end
+    return n
+end
+local function deletionDone() return Memory:getStatus() == nil and not G_reader_settings:has("mcp_memory_pending_delete") end
+
+-- 7a. The book is closed seconds after a save: where the user stopped is
+-- kept and sent once the relay takes another save
+state.page = 133; Memory:markChanged()
+Memory:onBookClosing()
+tools.ui = nil
+assert(Memory.held and status().page == 131, "the closing snapshot waits for its turn")
+waitFor("save after the book was closed", function() return status().page == 133 end)
+assert(not Memory.held)
+
+-- 7b. An AI app connects while a save is on its way: one more save follows
+-- (the app can't read the first), and soon, not at the next slow retry
+tools.ui = ui; Memory:onBookOpened()
+UIManager:run(nil, 17)
+state.page = 134; Memory:markChanged()
+Memory:cancelScheduled()
+assert(Memory:push() and Memory.in_flight, "a save starts")
+Memory:schedule(300, 300) -- as after a failed save
+local before_puts = puts()
+Memory:onAppConnected()
+waitFor("the save after the app connected", function() return puts() > before_puts and not Memory.in_flight end, 30)
+waitFor("that save to be answered", function() return not Memory.dirty end)
+
+-- 8. Off while a save is on its way: the deletion goes out after it, and
+-- the relay is left with nothing
+UIManager:run(nil, 17)
+state.page = 136; Memory:markChanged()
+Memory:cancelScheduled()
+assert(Memory:push() and Memory.in_flight, "a save starts")
 Memory:setScope(nil)
-waitFor("deletion", function() return Memory:getStatus() == nil end)
-assert(not G_reader_settings:has("mcp_memory_pending_delete"))
+assert(bodies[#bodies].method == "PUT", "the deletion waits for the save that is on its way")
+waitFor("deletion", deletionDone)
+assert(bodies[#bodies].method == "DELETE")
+assert(onRelay().stored == false, "nothing is left on the relay")
 flag("forgotten")
 
--- 9. Off while offline: deletion waits for the network
+-- 9. From "pages" down to "place and notes" with no book open: the copy
+-- with page text is deleted all the same, and the next save has none
+Memory:setScope("pages")
+waitFor("save with pages", function() return status().result == "stored" and status().scope == "pages" end)
+assert(bodies[#bodies].body:find('"number"', 1, true))
+tools.ui = nil
 Memory:setScope("position")
-waitFor("save again", function() return status().result == "stored" end)
+waitFor("deletion of the copy with page text", deletionDone)
+assert(onRelay().stored == false, "the copy with page text is gone")
+tools.ui = ui; Memory:onBookOpened()
+waitFor("save without page text", function() return status().result == "stored" and status().scope == "position" end)
 assert(not bodies[#bodies].body:find('"number"', 1, true), "no page text with scope position")
+
+-- 10. Off while offline: deletion waits for the network, and turning it
+-- back on meanwhile doesn't call it off
 NetworkMgr.up = false
 Memory:setScope(nil)
 UIManager:run(nil, 1)
 assert(status().result == "delete_pending" and G_reader_settings:has("mcp_memory_pending_delete"))
+Memory:setScope("position")
+assert(G_reader_settings:has("mcp_memory_pending_delete"), "the deletion is still owed")
+Memory:setScope(nil)
 NetworkMgr.up = true
 Memory:onNetworkAvailable()
-waitFor("deferred deletion", function() return Memory:getStatus() == nil end)
+waitFor("deferred deletion", deletionDone)
+assert(onRelay().stored == false)
 flag("done")
 print("reader: all reader-side checks passed")
