@@ -111,9 +111,16 @@ state.page = 121; Memory:markChanged()
 waitFor("save after page turn", function() return status().page == 121 end)
 assert(#bodies[#bodies].body < 20000)
 
--- 5. The server stops (sleep) right after a save and one more page turn: the
--- last save waits for the relay, says the reader is leaving, and is let
--- through although the previous one was seconds ago
+-- 5. The server stops (sleep) right after a save, a new highlight and one
+-- more page turn: the last save waits for the relay, says the reader is
+-- leaving, and is let through although the previous one was seconds ago.
+-- It has no time to read pages, and still carries the ones around the
+-- place: they were read again a moment after the highlight changed them.
+Memory:annotationsChanged()
+assert(not Memory.page_cache, "a changed highlight means the page text is read again")
+local sent_before = #bodies
+UIManager:run(nil, 4)
+assert(#bodies == sent_before, "no save in between")
 state.page = 122; Memory:markChanged()
 local before = socket.gettime()
 Memory:leave(true)
@@ -121,6 +128,9 @@ relay:stop()
 print(string.format("reader: leave took %.2fs", socket.gettime() - before))
 assert(status().page == 122, "the last page was saved before sleep")
 assert(bodies[#bodies].options.headers["X-Reader-Leaving"] == "1")
+for number = 120, 132 do
+    assert(bodies[#bodies].body:find('"number":' .. number, 1, true), "page " .. number .. " is in the last save")
+end
 flag("left")
 
 -- 6. Server off, WiFi on: reading on still updates the copy
