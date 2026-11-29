@@ -58,6 +58,13 @@ result = await app.tool("get_reading_context");
 assert.match(result.text, /on page 125 of 300/);
 flag("background_ok");
 
+// Books were switched and WiFi turned off seconds later
+await waitFlag("switched", 180);
+result = await app.tool("get_reading_context");
+assert.match(result.text, /The Test Book/);
+assert.match(result.text, /on page 133 of 300/);
+flag("switched_ok");
+
 await waitFlag("forgotten", 180);
 result = await app.tool("get_reading_context");
 assert.match(result.text, /No saved copy of the book is available/);
