@@ -106,6 +106,10 @@ export interface Snapshot {
 
 const str = (v: unknown): string | undefined => typeof v === "string" && v !== "" ? v : undefined;
 const num = (v: unknown): number | undefined => typeof v === "number" && Number.isFinite(v) ? v : undefined;
+// A page number: a whole number in a range no book leaves
+const MAX_PAGE = 10_000_000;
+const pageNum = (v: unknown): number | undefined =>
+  typeof v === "number" && Number.isInteger(v) && v >= 1 && v <= MAX_PAGE ? v : undefined;
 // The plugin's JSON encoder writes an empty list as {}
 const list = (v: unknown): unknown[] => Array.isArray(v) ? v : [];
 const obj = (v: unknown): Record<string, unknown> =>
@@ -122,8 +126,8 @@ export function parseSnapshot(jsonText: string): Snapshot | null {
   if (raw.v !== 1) return null;
   const book = obj(raw.book);
   const position = obj(raw.position);
-  const page = num(position.page);
-  const totalPages = num(book.total_pages);
+  const page = pageNum(position.page);
+  const totalPages = pageNum(book.total_pages);
   if (!page || !totalPages) return null;
 
   const chapterRaw = obj(position.chapter);
@@ -132,7 +136,7 @@ export function parseSnapshot(jsonText: string): Snapshot | null {
   const pages: SnapshotPage[] = [];
   for (const item of list(raw.pages)) {
     const p = obj(item);
-    const number = num(p.number);
+    const number = pageNum(p.number);
     const text = str(p.text);
     if (number && text) pages.push({ number, text });
   }
@@ -506,9 +510,24 @@ const FOLD: Record<string, string> = {
 };
 const FOLD_PATTERN = /[‘’‚‛“”„‟–—− ]/g;
 
+/**
+ * Make text comparable: typographic quotes, dashes and spaces become plain
+ * ones, and case is dropped unless asked otherwise. The result is as long
+ * as the input, so a position in it is a position in the original.
+ */
 function fold(value: string, caseSensitive: boolean): string {
   const folded = value.replace(FOLD_PATTERN, c => FOLD[c]);
-  return caseSensitive ? folded : folded.toLowerCase();
+  if (caseSensitive) return folded;
+  const lower = folded.toLowerCase();
+  if (lower.length === folded.length) return lower;
+  // A few letters change length when lowercased (İ becomes i plus a
+  // combining dot): those keep their case, the rest of the text doesn't
+  let out = "";
+  for (const char of folded) {
+    const lowerChar = char.toLowerCase();
+    out += lowerChar.length === char.length ? lowerChar : char;
+  }
+  return out;
 }
 
 /** All positions of a needle in a haystack (both already folded) */
@@ -529,17 +548,11 @@ function searchBook(ctx: OfflineContext, snapshot: Snapshot, args: Record<string
   if (!query.trim()) return textResult("Error: Empty search query", undefined, true);
   const caseSensitive = args.case_sensitive === true;
   const needle = fold(query, caseSensitive);
-  // Lowercasing can change a string's length in a few scripts; if it does,
-  // positions no longer line up, so match case-sensitively for that text
-  const foldSafe = (s: string) => {
-    const folded = fold(s, caseSensitive);
-    return folded.length === s.length ? folded : fold(s, true);
-  };
   const squeeze = (s: string) => s.replace(/\s+/g, " ");
 
   const results: Record<string, unknown>[] = [];
   for (const page of snapshot.pages) {
-    for (const at of findAll(foldSafe(page.text), needle, MAX_SEARCH_RESULTS - results.length)) {
+    for (const at of findAll(fold(page.text, caseSensitive), needle, MAX_SEARCH_RESULTS - results.length)) {
       results.push({
         page: page.number,
         matched_text: page.text.slice(at, at + needle.length),
@@ -816,6 +829,25 @@ function rpcError(id: unknown, error: RpcError, status = 200): Response {
  * @param bodyText the request body (the Worker has already read it)
  * @param headers the request's headers (for the protocol version)
  */
+// Methods whose answer depends on the saved copy (or on whether there is one)
+const BOOK_METHODS = new Set([
+  "tools/call", "resources/list", "resources/templates/list", "resources/read", "prompts/get",
+]);
+
+/**
+ * Whether an offline MCP request needs the saved copy opened. The handshake
+ * and the tool and prompt lists don't, which spares them the decryption.
+ */
+export function offlineRequestReadsBook(bodyText: string): boolean {
+  try {
+    const message = JSON.parse(bodyText);
+    return !!message && typeof message === "object" && !Array.isArray(message)
+      && message.id !== undefined && BOOK_METHODS.has(message.method);
+  } catch {
+    return false;
+  }
+}
+
 export function handleOfflineMcp(bodyText: string, headers: Headers, ctx: OfflineContext): Response {
   let message: Record<string, unknown>;
   try {

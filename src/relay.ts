@@ -228,10 +228,16 @@ export class MCPRelay implements DurableObject {
   // After a restart of this object, a device seen shortly before gets a
   // moment to poll again before requests are answered as offline
   private startupGraceUntil: number = 0;
+  // Stored once the device is known to be away (it said goodbye, or a
+  // request found it gone), so a restart of this object doesn't wait for it
+  private awayStored = false;
 
   // Offline memory
   private appKeys: Record<string, StoredAppKey> = {};
   private lastSnapshotAt: number = 0;
+  // Counts deletions, so a save that was under way when one happened
+  // doesn't put the copy back
+  private snapshotDeletes = 0;
   private snapshotMaxBytes: number;
   private snapshotMaxRetentionDays: number;
 
@@ -255,11 +261,12 @@ export class MCPRelay implements DurableObject {
       Math.max(1, nonNegativeInt(vars.SNAPSHOT_MAX_RETENTION_DAYS, DEFAULT_SNAPSHOT_MAX_RETENTION_DAYS));
     // Restore device info from storage
     this.state.blockConcurrencyWhile(async () => {
-      const stored = await this.state.storage.get<unknown>(["deviceInfo", "lastSeen", "appKeys"]);
+      const stored = await this.state.storage.get<unknown>(["deviceInfo", "lastSeen", "appKeys", "away"]);
       this.deviceInfo = (stored.get("deviceInfo") as DeviceInfo | undefined) || null;
       this.lastSeen = (stored.get("lastSeen") as number | undefined) || 0;
       this.appKeys = (stored.get("appKeys") as Record<string, StoredAppKey> | undefined) || {};
-      if (Date.now() - this.lastSeen < LAST_SEEN_WRITE_INTERVAL + 60_000) {
+      this.awayStored = stored.get("away") === true;
+      if (!this.awayStored && Date.now() - this.lastSeen < LAST_SEEN_WRITE_INTERVAL + 60_000) {
         this.startupGraceUntil = Date.now() + PICKUP_GRACE;
       }
     });
@@ -714,12 +721,15 @@ export class MCPRelay implements DurableObject {
       // The reader closed the connection (it went to sleep, or stopped
       // the server): stop waiting, so no request is handed to a poll
       // nobody reads. A reader that is still there polls again.
-      pollRequest.signal?.addEventListener("abort", () => {
+      const onClosed = () => {
         closedByDevice = true;
         clearTimeout(timeout);
         this.removeWaiter(resolve);
         resolve(null);
-      }, { once: true });
+      };
+      // It may have closed already, while the request was being checked
+      if (pollRequest.signal?.aborted) onClosed();
+      else pollRequest.signal?.addEventListener("abort", onClosed, { once: true });
     });
 
     if (closedByDevice) {
@@ -935,6 +945,7 @@ export class MCPRelay implements DurableObject {
       this.lastSeen = this.lastContact;
       await this.state.storage.put("lastSeen", this.lastSeen);
     }
+    await this.rememberAway();
 
     const info: OfflineInfo = {
       lastSeen: Math.max(this.lastSeen, this.lastContact) || null,
@@ -1033,6 +1044,7 @@ export class MCPRelay implements DurableObject {
     const tooLarge = () => this.jsonError(
       `Snapshot is larger than ${this.snapshotMaxBytes} bytes`, "SNAPSHOT_TOO_LARGE", 413);
     if (Number(request.headers.get("Content-Length") || 0) > this.snapshotMaxBytes) return tooLarge();
+    const deletesBefore = this.snapshotDeletes;
 
     const now = Date.now();
     if (now - this.lastSnapshotAt < MIN_SNAPSHOT_INTERVAL) {
@@ -1071,6 +1083,21 @@ export class MCPRelay implements DurableObject {
       ? parsed.retention_days : this.snapshotMaxRetentionDays;
     const retentionDays = Math.min(requestedDays, this.snapshotMaxRetentionDays);
     const sealed = await sealSnapshot(plaintext, recipients);
+
+    // Other requests ran while this one was encrypting. A copy deleted in
+    // the meantime stays deleted, and an app disconnected in the meantime
+    // gets no key to this one.
+    if (deletesBefore !== this.snapshotDeletes) {
+      return this.jsonResponse({ stored: false, reason: "DELETED", apps: 0 });
+    }
+    for (const id of Object.keys(sealed.wraps)) {
+      if (!this.appKeys[id]) delete sealed.wraps[id];
+    }
+    if (Object.keys(sealed.wraps).length === 0) {
+      await this.state.storage.delete("snapshot");
+      return this.jsonResponse({ stored: false, reason: "NO_PAIRED_APPS", apps: 0 });
+    }
+
     const snapshot: StoredSnapshot = {
       receivedAt: now,
       expiresAt: now + Math.round(retentionDays * DAY_MS),
@@ -1110,6 +1137,7 @@ export class MCPRelay implements DurableObject {
 
   /** DELETE /snapshot - Device removes its stored snapshot */
   private async handleSnapshotDelete(): Promise<Response> {
+    this.snapshotDeletes++;
     const existed = await this.state.storage.delete("snapshot");
     return this.jsonResponse({ ok: true, deleted: existed });
   }
@@ -1123,7 +1151,8 @@ export class MCPRelay implements DurableObject {
   private async loadSnapshot(): Promise<StoredSnapshot | null> {
     const snapshot = await this.state.storage.get<StoredSnapshot>("snapshot");
     if (!snapshot) return null;
-    if (Date.now() >= snapshot.expiresAt) {
+    // Expired, or offline memory has been turned off on this relay
+    if (Date.now() >= snapshot.expiresAt || this.snapshotMaxBytes <= 0) {
       await this.state.storage.delete("snapshot");
       return null;
     }
@@ -1260,17 +1289,18 @@ export class MCPRelay implements DurableObject {
   // ============================================
 
   private isDeviceOnline(): boolean {
-    if (!this.deviceInfo || this.lastPollTime === 0) return false;
+    if (!this.deviceInfo || this.lastPollTime === 0 || this.left) return false;
     return (Date.now() - this.lastPollTime) < SESSION_TIMEOUT;
   }
 
   /**
    * Can the device be expected to pick up a request soon? Yes if it is
    * waiting in a long poll, is working on a request, or was heard from
-   * within the last PICKUP_GRACE.
+   * within the last PICKUP_GRACE. Never once it has said goodbye, even
+   * with requests it didn't finish.
    */
   private deviceReachable(): boolean {
-    if (!this.deviceInfo) return false;
+    if (!this.deviceInfo || this.left) return false;
     return this.pollWaiters.length > 0
       || this.inFlight.size > 0
       || (Date.now() - this.lastContact) < PICKUP_GRACE
@@ -1288,6 +1318,14 @@ export class MCPRelay implements DurableObject {
     this.startupGraceUntil = 0;
     this.releasePollWaiters();
     await this.state.storage.put("lastSeen", this.lastSeen);
+    await this.rememberAway();
+  }
+
+  /** Store that the device is away, so a restart of this object knows too */
+  private async rememberAway(): Promise<void> {
+    if (this.awayStored) return;
+    this.awayStored = true;
+    await this.state.storage.put("away", true);
   }
 
   /** Note a sign of life from the device */
@@ -1295,6 +1333,10 @@ export class MCPRelay implements DurableObject {
     const now = Date.now();
     this.left = false;
     this.lastContact = now;
+    if (this.awayStored) {
+      this.awayStored = false;
+      void this.state.storage.delete("away");
+    }
     if (now - this.lastSeen > LAST_SEEN_WRITE_INTERVAL) {
       this.lastSeen = now;
       // Not awaited: the output gate holds responses until it is durable

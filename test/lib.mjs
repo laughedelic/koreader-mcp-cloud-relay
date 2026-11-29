@@ -129,7 +129,7 @@ export const SNAPSHOT = {
     { number: 117, text: "Page one-seventeen text. **another highlight** follows here." },
     { number: 118, text: "She said “Don’t look back” and walked on. The lighthouse was dark." },
     { number: 119, text: "Page one-nineteen text, where the secret is revealed." },
-    { number: 120, text: "Page one-twenty text." },
+    { number: 120, text: "Page one-twenty text. İstanbul at dawn, and the HARBOUR lights went out." },
   ],
 };
 

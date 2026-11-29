@@ -96,13 +96,28 @@ export function parseAppKey(value: unknown): AppKey | null {
   return { id: key.id, jwk: key.jwk as JsonWebKey };
 }
 
-/** Create the key pair of a newly paired app */
-export async function generateAppKey(): Promise<AppKey> {
+/**
+ * The key ID of an app that was paired before offline memory existed and
+ * gets its key at a token refresh. Nothing but the grant's props records
+ * that key, and "disconnect" can't read those, so the ID is derived from
+ * what a grant listing does show: the device and the client.
+ */
+export async function upgradedKeyId(deviceId: string, clientId: string): Promise<string> {
+  const digest = await crypto.subtle.digest(
+    "SHA-256", new TextEncoder().encode(`memory-key-upgrade\n${deviceId}\n${clientId}`));
+  return toBase64(new Uint8Array(digest).slice(0, 18)).replace(/\+/g, "-").replace(/\//g, "_");
+}
+
+/**
+ * Create the key pair of a newly paired app
+ * @param id key ID to use (default: a random one)
+ */
+export async function generateAppKey(id?: string): Promise<AppKey> {
   const pair = await crypto.subtle.generateKey(
     { name: "ECDH", namedCurve: CURVE }, true, ["deriveBits"]) as CryptoKeyPair;
   const jwk = await crypto.subtle.exportKey("jwk", pair.privateKey) as JsonWebKey;
   return {
-    id: toBase64(randomBytes(18)).replace(/\+/g, "-").replace(/\//g, "_"),
+    id: id ?? toBase64(randomBytes(18)).replace(/\+/g, "-").replace(/\//g, "_"),
     jwk: { kty: jwk.kty, crv: jwk.crv, x: jwk.x, y: jwk.y, d: jwk.d },
   };
 }

@@ -131,6 +131,7 @@ flag("background")
 
 -- 7. WiFi off: nothing is sent; when it is back, the change is saved
 waitFor("background check", function() return hasFlag("background_ok") end, 60)
+UIManager:run(nil, 16) -- past the gap between saves, so the next change is tried right away
 NetworkMgr.up = false
 local sent = #bodies
 state.page = 130; Memory:markChanged()

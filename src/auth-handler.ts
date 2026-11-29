@@ -10,7 +10,7 @@ import type { AuthRequest, OAuthHelpers } from "@cloudflare/workers-oauth-provid
 import { Hono } from "hono";
 import type { Env } from "./types";
 import { DEMO_DEVICE_ID } from "./demo";
-import { generateAppKey, publicJwk, type AppKey } from "./memory-crypto";
+import { generateAppKey, publicJwk, upgradedKeyId, type AppKey } from "./memory-crypto";
 
 interface AuthEnv extends Env {
   OAUTH_PROVIDER: OAuthHelpers;
@@ -296,22 +296,15 @@ app.post("/authorize", async (c) => {
   try {
     // Offline memory: each paired app gets a key pair. The private key goes
     // into the grant's props (stored encrypted with the app's token); the
-    // device's object gets the public key, so snapshots are encrypted for
-    // this app from now on. See memory-crypto.ts.
+    // device's object gets the public key once the grant exists, so
+    // snapshots are encrypted for this app from then on. See memory-crypto.ts.
     let memoryKey: AppKey | undefined;
     if (!demo) {
       try {
         memoryKey = await generateAppKey();
-        const stub = c.env.MCP_RELAY.get(c.env.MCP_RELAY.idFromName(deviceId));
-        await stub.fetch(new Request(`http://internal/${deviceId}/app-key`, {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ id: memoryKey.id, jwk: publicJwk(memoryKey.jwk) }),
-        }));
       } catch (error) {
-        // Pairing must not fail over this: the object also learns the key
-        // from the app's first request
-        console.error("Offline memory: could not register an app key:", error);
+        // Pairing must not fail over this
+        console.error("Offline memory: could not create an app key:", error);
       }
     }
 
@@ -331,6 +324,21 @@ app.post("/authorize", async (c) => {
       props: demo ? { deviceId, demoSession: crypto.randomUUID() } : { deviceId, ...(memoryKey ? { memoryKey } : {}) },
     });
     console.log(JSON.stringify({ event: "authorize", deviceId, method: demo ? "demo" : pairingCode ? "pairing-code" : "passcode", clientName }));
+    if (memoryKey) {
+      // Only now that the grant exists: a key without one could never be
+      // used, but snapshots would still be kept for it
+      try {
+        const stub = c.env.MCP_RELAY.get(c.env.MCP_RELAY.idFromName(deviceId));
+        await stub.fetch(new Request(`http://internal/${deviceId}/app-key`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ id: memoryKey.id, jwk: publicJwk(memoryKey.jwk) }),
+        }));
+      } catch (error) {
+        // Not fatal: the object also learns the key from the app's first request
+        console.error("Offline memory: could not register an app key:", error);
+      }
+    }
     // Tell the reader, so it can close the pairing code and show who connected
     if (!demo) {
       const stub = c.env.MCP_RELAY.get(c.env.MCP_RELAY.idFromName(deviceId));
@@ -433,31 +441,41 @@ app.delete("/connected-apps/:id", async (c) => {
   if ("error" in auth) return auth.error;
   const grantId = c.req.param("id");
 
-  // Offline memory: find the app's key ID before the grant is gone
-  let memoryKeyId: string | undefined;
+  // Offline memory: the app's key IDs, found while the grant still exists.
+  // An app paired with offline memory has its ID in the grant's metadata;
+  // one that got its key later, at a token refresh, has a derived ID.
+  const memoryKeyIds: string[] = [];
   let cursor: string | undefined;
   do {
     const page = await c.env.OAUTH_PROVIDER.listUserGrants(auth.deviceId, { limit: 100, cursor });
     const grant = page.items.find(item => item.id === grantId);
     if (grant) {
-      if (typeof grant.metadata?.memoryKeyId === "string") memoryKeyId = grant.metadata.memoryKeyId;
+      if (typeof grant.metadata?.memoryKeyId === "string") memoryKeyIds.push(grant.metadata.memoryKeyId);
+      memoryKeyIds.push(await upgradedKeyId(auth.deviceId, grant.clientId));
       break;
     }
     cursor = page.cursor;
   } while (cursor);
 
+  // The keys go first: if that fails the grant is still there, and the
+  // reader can simply try again. The other way round, a failure would leave
+  // a key (and the saved copy kept for it) that nothing can find any more.
+  const stub = c.env.MCP_RELAY.get(c.env.MCP_RELAY.idFromName(auth.deviceId));
+  for (const id of memoryKeyIds) {
+    const removed = await stub.fetch(new Request(`http://internal/${auth.deviceId}/app-key`, {
+      method: "DELETE",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ id }),
+    }));
+    if (!removed.ok) {
+      console.error(`Offline memory: could not remove an app key (HTTP ${removed.status})`);
+      return c.json({ error: "Couldn't disconnect the app. Please try again.", code: "DISCONNECT_FAILED" }, 502);
+    }
+  }
+
   // Revoking deletes the grant and its tokens, and with them the only copy
   // of the app's private key: it can never open a snapshot again
   await c.env.OAUTH_PROVIDER.revokeGrant(grantId, auth.deviceId);
-
-  if (memoryKeyId) {
-    const stub = c.env.MCP_RELAY.get(c.env.MCP_RELAY.idFromName(auth.deviceId));
-    await stub.fetch(new Request(`http://internal/${auth.deviceId}/app-key`, {
-      method: "DELETE",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ id: memoryKeyId }),
-    }));
-  }
   return c.json({ ok: true });
 });
 

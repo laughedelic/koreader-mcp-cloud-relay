@@ -12,9 +12,9 @@ import { OAuthProvider } from "@cloudflare/workers-oauth-provider";
 import { AuthHandler } from "./auth-handler";
 import type { Env } from "./types";
 import { DEMO_DEVICE_ID, handleDemoMcp } from "./demo";
-import { generateAppKey, openSnapshot, parseAppKey, publicJwk, type AppKey } from "./memory-crypto";
+import { generateAppKey, openSnapshot, parseAppKey, publicJwk, upgradedKeyId, type AppKey } from "./memory-crypto";
 import { OFFLINE_FRAME_HEADER, decodeOfflineFrame } from "./offline-frame";
-import { handleOfflineMcp, parseSnapshot, type OfflineContext } from "./offline";
+import { handleOfflineMcp, offlineRequestReadsBook, parseSnapshot, type OfflineContext } from "./offline";
 
 // No snapshot can be larger than this, whatever SNAPSHOT_MAX_BYTES says:
 // a Durable Object stores at most 2 MB in one value
@@ -159,7 +159,9 @@ async function answerOffline(
   try {
     const { info, ciphertext } = decodeOfflineFrame(frame);
     context = { info, memory: info.memory === "locked" ? "locked" : "none", snapshot: null, now: Date.now() };
-    if (info.memory === "sealed" && info.snapshot && appKey) {
+    // Opened only for requests that look at the book: the handshake and the
+    // tool and prompt lists are the same with or without a saved copy
+    if (info.memory === "sealed" && info.snapshot && appKey && offlineRequestReadsBook(bodyText)) {
       context.memory = "unreadable";
       try {
         const plaintext = await openSnapshot({ ...info.snapshot, ct: ciphertext }, appKey);
@@ -209,11 +211,13 @@ const oauthProvider = new OAuthProvider({
   // next time they refresh their token (new pairings get one right away,
   // see auth-handler.ts). The device's object learns the public key from
   // the app's next request.
-  tokenExchangeCallback: async ({ grantType, props }) => {
+  tokenExchangeCallback: async ({ grantType, clientId, props }) => {
     if (grantType !== "refresh_token" || !props || typeof props !== "object") return;
     const current = props as { deviceId?: string; demoSession?: string; memoryKey?: unknown };
     if (!current.deviceId || current.demoSession || parseAppKey(current.memoryKey)) return;
-    return { newProps: { ...current, memoryKey: await generateAppKey() } };
+    // The key ID is derived, so that disconnecting the app can find it
+    const memoryKey = await generateAppKey(await upgradedKeyId(current.deviceId, clientId));
+    return { newProps: { ...current, memoryKey } };
   },
   onError: (error) => {
     if (error.code === "invalid_token") {
@@ -387,13 +391,18 @@ export default {
       headers.delete("X-OAuth-Authenticated");
       headers.set("X-Relay-Base-URL", url.origin);
 
-      // Snapshot and goodbye requests are read in full before they are
-      // passed on: their object may answer without reading the body (too
-      // large, too often), which a streamed body doesn't survive
+      // A snapshot is read in full before it is passed on: its object may
+      // answer without reading the body (too large, too often), which a
+      // streamed body doesn't survive. A goodbye has nothing to say in its
+      // body, so none is passed on.
       let body: BodyInit | null = request.body;
-      if (pathname === "/snapshot" || pathname === "/bye") {
+      if (pathname === "/bye") {
         body = null;
-        if (request.method === "PUT" || request.method === "POST") {
+        headers.delete("Content-Length");
+        headers.delete("Content-Type");
+      } else if (pathname === "/snapshot") {
+        body = null;
+        if (request.method === "PUT") {
           const declared = Number(request.headers.get("Content-Length") ?? NaN);
           if (!Number.isFinite(declared)) {
             return new Response(JSON.stringify({ error: "Content-Length is required", code: "LENGTH_REQUIRED" }), {

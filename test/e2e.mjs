@@ -145,6 +145,11 @@ async function main() {
   assert.equal(result.structuredContent.total_count, 1);
   result = await app.tool("search_book", { query: "LIGHTHOUSE", case_sensitive: true });
   assert.equal(result.structuredContent.total_count, 0);
+  // A page with a letter that changes length when lowercased still matches
+  // without regard to case, and the match is cut from the right place
+  result = await app.tool("search_book", { query: "harbour" });
+  assert.equal(result.structuredContent.total_count, 1);
+  assert.equal(result.structuredContent.results[0].matched_text, "HARBOUR");
   result = await app.tool("search_book", { query: "ask about this" });
   assert.match(result.text, /Found in 1 highlight or note/);
   result = await app.tool("search_book", { query: "nowhere to be found" });
@@ -265,6 +270,8 @@ async function main() {
   assert.ok(Date.now() - asked < 3000, `took ${Date.now() - asked} ms`);
   assert.match(result.text, /^\[Reader offline: answering from a saved copy\]/);
   assert.match(result.text, /is not connected right now/);
+  res = await fetch(`${BASE}/status`, { headers: reader.headers() });
+  assert.equal((await res.json()).online, false);
   ok("a reader that announces it is leaving is offline at once");
 
   // Forget
@@ -280,10 +287,26 @@ async function main() {
   assert.equal(result.isError, true);
   ok("after forgetting, offline answers say the reader is offline");
 
+  // A goodbye needs no body
+  res = await fetch(`${BASE}/bye`, { method: "POST", headers: reader.headers() });
+  assert.equal(res.status, 200);
+  ok("goodbye without a body is accepted");
+
   // Limits
   res = await reader.snapshot("PUT", { ...SNAPSHOT, pages: [{ number: 1, text: "x".repeat(1100000) }] });
   assert.equal(res.status, 413);
   ok("oversized snapshot is refused");
+
+  // A snapshot with an absurd page number is not used (and doesn't hang the answer)
+  await sleep(15500);
+  res = await reader.snapshot("PUT", { ...SNAPSHOT, position: { ...SNAPSHOT.position, page: 1e20 } });
+  assert.equal(res.status, 200);
+  const askedBad = Date.now();
+  result = await second.tool("get_reading_context", { extra_pages_after: 3 });
+  assert.ok(Date.now() - askedBad < 3000, `took ${Date.now() - askedBad} ms`);
+  assert.equal(result.isError, true);
+  assert.match(result.text, /could not be read/);
+  ok("a snapshot with an impossible page number is not used");
 
   console.log(`\n${passed} checks passed`);
 }
