@@ -25,9 +25,9 @@ function G_reader_settings:has(k) return self.data[k] ~= nil end
 function G_reader_settings:flush() end
 
 -- A fake open book
-local state = { page = 118 }
+local state = { page = 118, title = "The Test Book" }
 local doc = { file = "/books/secret-file-name.epub" }
-function doc:getProps() return { title = "The Test Book", authors = "A. Writer", language = "en", description = "A test." } end
+function doc:getProps() return { title = state.title, authors = "A. Writer", language = "en", description = "A test." } end
 function doc:getPageCount() return 300 end
 function doc:getToc() return {
     { title = "Chapter One", page = 1, depth = 1 }, { title = "Chapter Seven", page = 110, depth = 1 },
@@ -167,9 +167,33 @@ assert(Memory.held and status().page == 131, "the closing snapshot waits for its
 waitFor("save after the book was closed", function() return status().page == 133 end)
 assert(not Memory.held)
 
--- 7b. An AI app connects while a save is on its way: one more save follows
--- (the app can't read the first), and soon, not at the next slow retry
+-- 7b. Another book is opened: it is saved as soon as the relay takes a save
+-- again, without waiting for the reading pace
+Memory.PUSH_INTERVAL = 300
+state.title, state.page = "Another Book", 5
 tools.ui = ui; Memory:onBookOpened()
+assert(Memory.push_task and Memory.push_due - os.time() <= Memory.QUICK_INTERVAL, "the opened book is saved soon")
+waitFor("save of the opened book", function() return status().page == 5 end, 20)
+assert(bodies[#bodies].body:find("Another Book", 1, true))
+
+-- 7c. Books are switched and WiFi is turned off seconds later: the closing
+-- save has just gone out, and the one for the new book is still let through
+-- because the reader says it is leaving
+UIManager:run(nil, 16)
+state.page = 6; Memory:markChanged()
+Memory:onBookClosing()
+assert(not Memory.held and bodies[#bodies].body:find('"page":6', 1, true), "the closing save goes out at once")
+state.title, state.page = "The Test Book", 133
+Memory:onBookOpened()
+Memory:leave(false) -- what the plugin does on KOReader's NetworkDisconnecting
+assert(status().page == 133 and status().result == "stored", "the book that was just opened is saved before WiFi goes off")
+assert(bodies[#bodies].body:find("The Test Book", 1, true) and bodies[#bodies].options.headers["X-Reader-Leaving"] == "1")
+flag("switched")
+waitFor("switch check", function() return hasFlag("switched_ok") end, 60)
+Memory.PUSH_INTERVAL = 16
+
+-- 7d. An AI app connects while a save is on its way: one more save follows
+-- (the app can't read the first), and soon, not at the next slow retry
 UIManager:run(nil, 17)
 state.page = 134; Memory:markChanged()
 Memory:cancelScheduled()

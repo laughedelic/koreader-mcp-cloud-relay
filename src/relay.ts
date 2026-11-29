@@ -22,6 +22,10 @@ const SESSION_TIMEOUT = 120000; // 2 minutes - device reported offline by /statu
 // answered as "reader offline". A live device polls again within a few
 // seconds of its last contact (its longest gap between polls is 5 seconds).
 const PICKUP_GRACE = 15000;
+// A reader that has not polled again this long after its last sign of life
+// has probably gone: its "last seen" time is stored then, so it survives
+// this object being evicted (it is otherwise stored only now and then)
+const DEPARTURE_NOTICE = 6000;
 const PICKUP_RECHECK = 2000;    // how often a queued request rechecks for signs of life
 const LAST_SEEN_WRITE_INTERVAL = 600_000; // persist "last seen" at most every 10 minutes
 
@@ -236,6 +240,7 @@ export class MCPRelay implements DurableObject {
   private appKeys: Record<string, StoredAppKey> = {};
   private lastSnapshotAt: number = 0;
   private earlySnapshotUsed = false;
+  private departureTimer: ReturnType<typeof setTimeout> | null = null;
   // Counts deletions, so a save that was under way when one happened
   // doesn't put the copy back
   private snapshotDeletes = 0;
@@ -734,6 +739,7 @@ export class MCPRelay implements DurableObject {
     });
 
     if (closedByDevice) {
+      this.watchForDeparture();
       // A request handed over just as the connection closed went nowhere
       const lost = result?.kind === "request" ? this.pendingRequests.get(result.request.requestId) : undefined;
       if (result?.kind === "request" && lost) {
@@ -1353,6 +1359,28 @@ export class MCPRelay implements DurableObject {
       // Not awaited: the output gate holds responses until it is durable
       void this.state.storage.put("lastSeen", now);
     }
+    this.watchForDeparture();
+  }
+
+  /**
+   * Store "last seen" if the device does not come back soon. A reader polls
+   * again within a second of its last poll ending, so silence for
+   * DEPARTURE_NOTICE means it stopped or lost its connection. Without this,
+   * an object evicted after the reader left would only know a time up to
+   * LAST_SEEN_WRITE_INTERVAL too old. One write per departure.
+   */
+  private watchForDeparture(): void {
+    if (this.departureTimer) clearTimeout(this.departureTimer);
+    this.departureTimer = setTimeout(() => {
+      this.departureTimer = null;
+      // Still there: waiting in a poll, or working on a request (its
+      // response comes back through touchContact)
+      if (this.pollWaiters.length > 0 || this.inFlight.size > 0) return;
+      if (this.lastContact > this.lastSeen) {
+        this.lastSeen = this.lastContact;
+        void this.state.storage.put("lastSeen", this.lastSeen);
+      }
+    }, DEPARTURE_NOTICE);
   }
 
   /** Hand a message to a waiting poll; false if none is waiting */
