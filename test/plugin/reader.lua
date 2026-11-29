@@ -115,12 +115,17 @@ assert(#bodies[#bodies].body < 20000)
 -- more page turn: the last save waits for the relay, says the reader is
 -- leaving, and is let through although the previous one was seconds ago.
 -- It has no time to read pages, and still carries the ones around the
--- place: they were read again a moment after the highlight changed them.
-Memory:annotationsChanged()
-assert(not Memory.page_cache, "a changed highlight means the page text is read again")
+-- place: after the book was laid out again they were read a moment later,
+-- ahead of the save, and a new highlight doesn't make them stale (it is
+-- marked in the text when the snapshot is built).
+Memory:layoutChanged()
+assert(not Memory.page_cache, "a new layout means the page text is read again")
 local sent_before = #bodies
 UIManager:run(nil, 4)
 assert(#bodies == sent_before, "no save in between")
+table.insert(ui.annotation.annotations, { text = "Text of page 121", note = "100% new", page = 121, pageno = 121,
+    chapter = "Chapter Seven", datetime = "2026-11-29 21:59:28", drawer = "lighten" })
+Memory:annotationsChanged()
 state.page = 122; Memory:markChanged()
 local before = socket.gettime()
 Memory:leave(true)
@@ -131,6 +136,7 @@ assert(bodies[#bodies].options.headers["X-Reader-Leaving"] == "1")
 for number = 120, 132 do
     assert(bodies[#bodies].body:find('"number":' .. number, 1, true), "page " .. number .. " is in the last save")
 end
+assert(bodies[#bodies].body:find("**Text of page 121** (Note: 100% new)", 1, true), "the new highlight is marked in the page text")
 flag("left")
 
 -- 6. Server off, WiFi on: reading on still updates the copy
