@@ -10,6 +10,7 @@ import type { AuthRequest, OAuthHelpers } from "@cloudflare/workers-oauth-provid
 import { Hono } from "hono";
 import type { Env } from "./types";
 import { DEMO_DEVICE_ID } from "./demo";
+import { generateAppKey, publicJwk, upgradedKeyId, type AppKey } from "./memory-crypto";
 
 interface AuthEnv extends Env {
   OAUTH_PROVIDER: OAuthHelpers;
@@ -320,6 +321,20 @@ app.post("/authorize", async (c) => {
 
   const clientName = (clientInfo.clientName || "").slice(0, 80);
   try {
+    // Offline memory: each paired app gets a key pair. The private key goes
+    // into the grant's props (stored encrypted with the app's token); the
+    // device's object gets the public key once the grant exists, so
+    // snapshots are encrypted for this app from then on. See memory-crypto.ts.
+    let memoryKey: AppKey | undefined;
+    if (!demo) {
+      try {
+        memoryKey = await generateAppKey();
+      } catch (error) {
+        // Pairing must not fail over this
+        console.error("Offline memory: could not create an app key:", error);
+      }
+    }
+
     const { redirectTo } = await c.env.OAUTH_PROVIDER.completeAuthorization({
       request: oauthReqInfo,
       userId: deviceId,
@@ -328,12 +343,29 @@ app.post("/authorize", async (c) => {
         deviceId,
         clientName,
         method: demo ? "demo" : pairingCode ? "pairing-code" : "passcode",
+        // Lets "disconnect" remove the app's public key too
+        ...(memoryKey ? { memoryKeyId: memoryKey.id } : {}),
       },
       scope: oauthReqInfo.scope,
       // demoSession marks demo grants and keeps each one's demo state apart
-      props: demo ? { deviceId, demoSession: crypto.randomUUID() } : { deviceId },
+      props: demo ? { deviceId, demoSession: crypto.randomUUID() } : { deviceId, ...(memoryKey ? { memoryKey } : {}) },
     });
     console.log(JSON.stringify({ event: "authorize", deviceId, method: demo ? "demo" : pairingCode ? "pairing-code" : "passcode", clientName }));
+    if (memoryKey) {
+      // Only now that the grant exists: a key without one could never be
+      // used, but snapshots would still be kept for it
+      try {
+        const stub = c.env.MCP_RELAY.get(c.env.MCP_RELAY.idFromName(deviceId));
+        await stub.fetch(new Request(`http://internal/${deviceId}/app-key`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ id: memoryKey.id, jwk: publicJwk(memoryKey.jwk) }),
+        }));
+      } catch (error) {
+        // Not fatal: the object also learns the key from the app's first request
+        console.error("Offline memory: could not register an app key:", error);
+      }
+    }
     // Tell the reader, so it can close the pairing code and show who connected
     if (!demo) {
       const stub = c.env.MCP_RELAY.get(c.env.MCP_RELAY.idFromName(deviceId));
@@ -437,7 +469,43 @@ app.get("/connected-apps", async (c) => {
 app.delete("/connected-apps/:id", async (c) => {
   const auth = await authenticateDeviceRequest(c);
   if ("error" in auth) return auth.error;
-  await c.env.OAUTH_PROVIDER.revokeGrant(c.req.param("id"), auth.deviceId);
+  const grantId = c.req.param("id");
+
+  // Offline memory: the app's key IDs, found while the grant still exists.
+  // An app paired with offline memory has its ID in the grant's metadata;
+  // one that got its key later, at a token refresh, has a derived ID.
+  const memoryKeyIds: string[] = [];
+  let cursor: string | undefined;
+  do {
+    const page = await c.env.OAUTH_PROVIDER.listUserGrants(auth.deviceId, { limit: 100, cursor });
+    const grant = page.items.find(item => item.id === grantId);
+    if (grant) {
+      if (typeof grant.metadata?.memoryKeyId === "string") memoryKeyIds.push(grant.metadata.memoryKeyId);
+      memoryKeyIds.push(await upgradedKeyId(auth.deviceId, grant.clientId));
+      break;
+    }
+    cursor = page.cursor;
+  } while (cursor);
+
+  // The keys go first: if that fails the grant is still there, and the
+  // reader can simply try again. The other way round, a failure would leave
+  // a key (and the saved copy kept for it) that nothing can find any more.
+  const stub = c.env.MCP_RELAY.get(c.env.MCP_RELAY.idFromName(auth.deviceId));
+  for (const id of memoryKeyIds) {
+    const removed = await stub.fetch(new Request(`http://internal/${auth.deviceId}/app-key`, {
+      method: "DELETE",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ id }),
+    }));
+    if (!removed.ok) {
+      console.error(`Offline memory: could not remove an app key (HTTP ${removed.status})`);
+      return c.json({ error: "Couldn't disconnect the app. Please try again.", code: "DISCONNECT_FAILED" }, 502);
+    }
+  }
+
+  // Revoking deletes the grant and its tokens, and with them the only copy
+  // of the app's private key: it can never open a snapshot again
+  await c.env.OAUTH_PROVIDER.revokeGrant(grantId, auth.deviceId);
   return c.json({ ok: true });
 });
 
@@ -611,8 +679,10 @@ app.all("/:deviceId/*", async (c) => {
   }
 
   // Internal-only endpoints are never reachable from outside, and the demo
-  // reader has no device endpoints (nobody may register or poll as it)
-  if (action === "verify-passcode" || action === "device-auth" || action === "notify"
+  // reader has no device endpoints (nobody may register or poll as it).
+  // Snapshots and goodbyes exist only as /snapshot and /bye (index.ts),
+  // where their size is checked before they are read.
+  if (["verify-passcode", "device-auth", "app-key", "notify", "snapshot", "bye"].includes(action)
       || deviceId.toLowerCase() === DEMO_DEVICE_ID) {
     return c.json({ error: { code: "NOT_FOUND", message: "Not Found" } }, 404);
   }
@@ -625,6 +695,8 @@ app.all("/:deviceId/*", async (c) => {
   // Add headers for DO; never pass through a client-supplied authentication marker
   const headers = new Headers(c.req.raw.headers);
   headers.delete("X-OAuth-Authenticated");
+  headers.delete("X-Memory-Key-Id");
+  headers.delete("X-Memory-Public-Key");
   headers.set("X-Relay-Base-URL", url.origin);
 
   return stub.fetch(new Request(url.toString(), {
