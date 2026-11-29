@@ -113,6 +113,7 @@ function renderLoginPage(opts: LoginPageOptions): string {
         width: 100%; margin-top: 18px; padding: 11px 20px; border: none; border-radius: 8px;
         background: #111827; color: #fff; font-size: 15px; font-weight: 500; cursor: pointer;
       }
+      button:disabled { background: #6b7280; cursor: progress; }
       details { margin-top: 22px; border-top: 1px solid #e5e7eb; padding-top: 14px; }
       summary { cursor: pointer; font-size: 13px; color: #4b5563; }
       details .form-group:first-of-type { margin-top: 14px; }
@@ -131,14 +132,14 @@ function renderLoginPage(opts: LoginPageOptions): string {
 
       ${opts.error ? `<div class="error">${escapeHtml(opts.error)}</div>` : ""}
 
-      <form method="POST" action="/authorize">
+      <form method="POST" action="/authorize" id="signin">
         <input type="hidden" name="oauth_state" value="${escapeHtml(opts.oauthState)}">
 
         <div class="form-group">
           <label for="pairing_code">Pairing code</label>
           <input type="text" class="code" id="pairing_code" name="pairing_code"
             inputmode="numeric" autocomplete="one-time-code" pattern="[0-9 ]{6,16}" maxlength="16"
-            placeholder="000000" ${legacyOpen ? "" : "autofocus"}>
+            placeholder="000 000" ${legacyOpen ? "" : "autofocus"}>
           <p class="hint">6 digits, valid for 10 minutes.</p>
         </div>
 
@@ -152,9 +153,35 @@ function renderLoginPage(opts: LoginPageOptions): string {
           </div>
         </details>
 
-        <button type="submit">Connect</button>
+        <button type="submit" id="connect">Connect</button>
       </form>
     </div>
+    <script>
+      (function () {
+        var form = document.getElementById("signin");
+        var code = document.getElementById("pairing_code");
+        var button = document.getElementById("connect");
+        // Show the code as "123 456", like the reader does (longer codes stay as typed)
+        code.addEventListener("input", function () {
+          var digits = code.value.replace(/\\D/g, "");
+          if (digits.length <= 6) {
+            code.value = digits.length > 3 ? digits.slice(0, 3) + " " + digits.slice(3) : digits;
+          }
+        });
+        // A code works once: submit it only once, and show that it was sent
+        var sent = false;
+        form.addEventListener("submit", function (event) {
+          if (sent) { event.preventDefault(); return; }
+          sent = true;
+          button.disabled = true;
+          button.textContent = "Connecting\u2026";
+        });
+        // Coming back to this page from the browser history: allow a new try
+        window.addEventListener("pageshow", function (event) {
+          if (event.persisted) { sent = false; button.disabled = false; button.textContent = "Connect"; }
+        });
+      })();
+    </script>
   </body>
 </html>`;
 }
@@ -314,7 +341,10 @@ app.post("/authorize", async (c) => {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ event: "app_connected", name: clientName || "An AI app" }),
-      })).catch(error => console.error("notify error:", error)));
+      }))
+        .then(res => res.json() as Promise<Record<string, unknown>>)
+        .then(result => console.log(JSON.stringify({ event: "notify", deviceId, ...result })))
+        .catch(error => console.error("notify error:", error)));
     }
     return c.redirect(redirectTo, 302);
   } catch (error) {
