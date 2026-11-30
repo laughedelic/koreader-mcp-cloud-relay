@@ -193,6 +193,11 @@ export class App {
       });
       this.previewPage = await res.text();
       assert.equal(res.status, 200, this.previewPage);
+      // Fields the preview's own form carries (such as the demo page's ID)
+      for (const [, name, value] of this.previewPage.matchAll(/<input type="hidden" name="(\w+)" value="([^"]*)">/g)) {
+        if (name !== "oauth_state" && name !== "step") form = { ...form, [name]: value };
+      }
+      this.view = form.view;
     }
 
     res = await fetch(`${BASE}/authorize`, {

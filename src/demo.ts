@@ -13,8 +13,10 @@
  * It speaks the handshake protocol versions (2025-03-26 to 2025-11-25);
  * clients on 2026-07-28 get UNSUPPORTED_PROTOCOL_VERSION and fall back.
  *
- * Page turns and highlights are kept per Worker isolate only: good enough
- * for a demo, and nothing anyone writes here is stored.
+ * Each demo sign-in has its own DemoReader Durable Object, which holds the
+ * page and highlights, so the demo page in the browser (/demo/<id>) can show
+ * the reader changing as the AI app works with it. Its state is deleted after
+ * DEMO_IDLE_MS without use.
  */
 
 import data from "./demo-data.json";
@@ -31,11 +33,20 @@ export function demoEnabled(env: { DEMO_READER?: string }): boolean {
 export const SETUP_URL = "https://laughedelic.github.io/mcp.koplugin/setup.html";
 
 /** Told to the assistant, so it can tell the user what this is */
-export const DEMO_NOTE = "This is the KOReader MCP demo: a sample book on a pretend e-reader, "
-  + "not the user's own reader. Highlights and notes made here are not saved. "
-  + "To use their own e-reader, the user installs the KOReader MCP plugin in KOReader "
-  + `(${SETUP_URL}), then disconnects and reconnects this connector `
-  + "and enters the pairing code from the reader.";
+export function demoNote(viewUrl?: string): string {
+  return "This is the KOReader MCP demo: a sample book on a pretend e-reader, "
+    + "not the user's own reader. "
+    + (viewUrl ? `The user can watch this demo reader turn pages and show highlights at ${viewUrl} . ` : "")
+    + "To use their own e-reader, the user installs the KOReader MCP plugin in KOReader "
+    + `(${SETUP_URL}), then disconnects and reconnects this connector `
+    + "and enters the pairing code from the reader.";
+}
+
+/** Demo state is dropped after this long without use */
+export const DEMO_IDLE_MS = 24 * 60 * 60_000;
+
+/** A demo view ID: random, URL-safe */
+export const DEMO_VIEW_ID_PATTERN = /^[0-9a-f-]{36}$/;
 
 /** The start of the book, as the reader shows it on the sign-in page */
 export function demoOpening(): { title: string; author: string; chapter: string; paragraphs: string[]; totalPages: number } {
@@ -55,11 +66,10 @@ const PAGE_CHARS = 1800;
 const MAX_ANNOTATIONS = 50;
 const MAX_NOTE_CHARS = 4000;
 const NOTE_FORMATS = ["plain", "markdown", "html"];
-const MAX_SESSIONS = 200;
 
 const INSTRUCTIONS = "Access to the book the user is reading in KOReader on their e-reader. "
   + "Start with get_reading_context to see the current book, page and selection. "
-  + DEMO_NOTE;
+  + demoNote();
 
 interface Page {
   number: number;
@@ -98,29 +108,18 @@ function paginate(): { pages: Page[]; chapterStarts: number[] } {
 
 const { pages: PAGES, chapterStarts: CHAPTER_STARTS } = paginate();
 
-// Demo state is kept per sign-in (OAuth grant), in this isolate's memory
-// only, so one reviewer never sees another's page or notes
+// Demo state is kept per sign-in (OAuth grant), in its DemoReader object,
+// so one person never sees another's page or notes
 interface DemoState {
   currentPage: number;
   annotations: Annotation[];
-}
-
-const sessions = new Map<string, DemoState>();
-
-function sessionState(key: string): DemoState {
-  let found = sessions.get(key);
-  if (found) {
-    sessions.delete(key); // re-insert to keep the most recent last
-  } else {
-    found = { currentPage: 1, annotations: [] };
-    if (sessions.size >= MAX_SESSIONS) sessions.delete(sessions.keys().next().value!);
-  }
-  sessions.set(key, found);
-  return found;
+  version: number;
 }
 
 // The state of the request being handled; set right before the synchronous dispatch
-let state: DemoState = { currentPage: 1, annotations: [] };
+let state: DemoState = { currentPage: 1, annotations: [], version: 0 };
+// Where the user can watch the reader, for the request being handled
+let viewUrl: string | undefined;
 
 function chapterInfo(page: number) {
   const ci = PAGES[page - 1].chapter;
@@ -185,7 +184,7 @@ function readingContext(before = 0, after = 0) {
     book: { title: data.book.title, authors: data.book.authors, total_pages: PAGES.length },
     chapter: chapterInfo(state.currentPage),
     current_page: { number: state.currentPage, text: pageText(state.currentPage) },
-    demo: DEMO_NOTE,
+    demo: demoNote(viewUrl),
   };
   const b = Math.max(0, Math.min(5, Math.floor(before)));
   const a = Math.max(0, Math.min(5, Math.floor(after)));
@@ -349,7 +348,7 @@ function callTool(name: string, args: Record<string, unknown>) {
           existing.note = note;
           existing.note_format = format;
         }
-        return text(`Updated the highlight on page ${page}${existing.note ? " with a note" : ""} (demo reader: not saved).`);
+        return text(`Updated the highlight on page ${page}${existing.note ? " with a note" : ""} (demo reader).`);
       }
       if (state.annotations.length >= MAX_ANNOTATIONS) state.annotations.shift();
       state.annotations.push({
@@ -361,7 +360,7 @@ function callTool(name: string, args: Record<string, unknown>) {
         note_format: note ? format : undefined,
         created: new Date().toISOString(),
       });
-      return text(`${note ? "Added a note" : "Highlighted"} on page ${page}: "${passage.slice(0, 120)}" (demo reader: not saved).`);
+      return text(`${note ? "Added a note" : "Highlighted"} on page ${page}: "${passage.slice(0, 120)}" (demo reader).`);
     }
 
     default:
@@ -487,8 +486,8 @@ function rpcResponse(body: unknown, status = 200): Response {
   });
 }
 
-/** Handle an authenticated MCP request for the demo reader */
-export async function handleDemoMcp(request: Request, session: string): Promise<Response> {
+/** Handle an MCP request for the demo reader, on `current` (changed in place) */
+async function handleDemoMcp(request: Request, current: DemoState, view?: string): Promise<Response> {
   if (request.method !== "POST") {
     return new Response(JSON.stringify({ error: "Method Not Allowed" }), {
       status: 405,
@@ -526,9 +525,95 @@ export async function handleDemoMcp(request: Request, session: string): Promise<
   }
 
   // dispatch is synchronous, so no other request can swap the state midway
-  state = sessionState(session);
+  state = current;
+  viewUrl = view;
   const { result, error } = dispatch(message.method, params);
   return rpcResponse(error
     ? { jsonrpc: "2.0", id: message.id, error }
     : { jsonrpc: "2.0", id: message.id, result });
+}
+
+/** The current page as the demo page shows it: paragraphs of text and marked passages */
+function viewState(current: DemoState) {
+  const page = PAGES[current.currentPage - 1];
+  const source = page.text;
+  const marks = current.annotations
+    .filter(a => a.page === page.number)
+    .sort((a, b) => a.start - b.start);
+  // Split the page into runs, marked or not, then into paragraphs
+  const runs: { text: string; mark?: boolean; note?: string }[] = [];
+  let at = 0;
+  for (const a of marks) {
+    if (a.start < at) continue; // overlapping highlights after the first stay unmarked
+    if (a.start > at) runs.push({ text: source.slice(at, a.start) });
+    runs.push({ text: source.slice(a.start, a.end), mark: true, ...(a.note ? { note: a.note } : {}) });
+    at = a.end;
+  }
+  if (at < source.length) runs.push({ text: source.slice(at) });
+  const paragraphs: typeof runs[] = [[]];
+  for (const run of runs) {
+    const parts = run.text.split(/\n\n+/);
+    parts.forEach((part, i) => {
+      if (i > 0) paragraphs.push([]);
+      if (part) paragraphs[paragraphs.length - 1].push({ ...run, text: part });
+    });
+  }
+  const chapter = data.book.chapters[page.chapter].title;
+  return {
+    version: current.version,
+    title: data.book.title,
+    chapter: chapter.replace(/^CHAPTER [IVXLC]+\.\s*/, ""),
+    page: page.number,
+    totalPages: PAGES.length,
+    // The first page of a chapter starts with its title
+    chapterStart: CHAPTER_STARTS[page.chapter] === page.number,
+    paragraphs: paragraphs.filter(p => p.length),
+  };
+}
+
+/**
+ * DemoReader Durable Object: one per demo sign-in, named by its view ID.
+ *   POST /mcp    an MCP request from the signed-in app (X-Demo-View-Url: the demo page)
+ *   GET  /state  what the demo page shows
+ */
+export class DemoReader implements DurableObject {
+  private ctx: DurableObjectState;
+  private current: DemoState | undefined;
+
+  constructor(ctx: DurableObjectState) {
+    this.ctx = ctx;
+  }
+
+  private async load(): Promise<DemoState> {
+    if (!this.current) {
+      this.current = await this.ctx.storage.get<DemoState>("state")
+        ?? { currentPage: 1, annotations: [], version: 0 };
+    }
+    return this.current;
+  }
+
+  async fetch(request: Request): Promise<Response> {
+    const path = new URL(request.url).pathname;
+    const current = await this.load();
+    if (path === "/state" && request.method === "GET") {
+      return new Response(JSON.stringify(viewState(current)), {
+        headers: { "Content-Type": "application/json", "Cache-Control": "no-store" },
+      });
+    }
+    if (path === "/mcp") {
+      const before = JSON.stringify([current.currentPage, current.annotations]);
+      const response = await handleDemoMcp(request, current, request.headers.get("X-Demo-View-Url") || undefined);
+      if (JSON.stringify([current.currentPage, current.annotations]) !== before) current.version++;
+      await this.ctx.storage.put("state", current);
+      await this.ctx.storage.setAlarm(Date.now() + DEMO_IDLE_MS);
+      return response;
+    }
+    return new Response("Not Found", { status: 404 });
+  }
+
+  /** Unused for DEMO_IDLE_MS: forget it */
+  async alarm(): Promise<void> {
+    this.current = undefined;
+    await this.ctx.storage.deleteAll();
+  }
 }

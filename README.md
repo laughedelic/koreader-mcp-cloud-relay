@@ -150,7 +150,7 @@ Your relay will be available at: `https://mcp-relay.<your-subdomain>.workers.dev
 
 The sign-in page offers **Try it with a sample book**, so people can try the connector before they install the plugin. It first shows the demo reader and a few things to ask, then connects the AI app to `demo-reader`, which the Worker answers itself with the plugin's tools, resources and prompts over a public-domain sample book (*Alice's Adventures in Wonderland*, chapters I to III). Its answers say that it is a demo and how to connect a real reader (install the plugin, then reconnect the connector with the reader's pairing code).
 
-- Page turns and highlights live only in the Worker's memory, separately for each sign-in. Nothing is stored.
+- Each demo sign-in gets its own `DemoReader` Durable Object holding its page and highlights, deleted after a day without use. The preview's button opens the demo reader's page (`/demo/<id>`) in a new tab, which follows page turns and highlights while the chat goes on; the demo's answers carry the same link, in case the tab didn't open.
 - Demo sign-ins are limited to 20 per IP and 1000 relay-wide per hour, and demo grants expire after 30 days.
 - It isn't offered on a device-specific URL (`/<device-id>/mcp`).
 - `DEMO_READER = "on"` in `wrangler.toml` turns it on. Anything else hides it and cuts off apps already signed in to it.

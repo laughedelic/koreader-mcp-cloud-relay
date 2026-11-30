@@ -168,6 +168,8 @@ export interface Env {
   MCP_RELAY: DurableObjectNamespace;
   // Single global instance mapping one-time pairing codes to device IDs
   PAIRING_INDEX: DurableObjectNamespace;
+  // One demo reader per demo sign-in, named by its view ID
+  DEMO_READERS: DurableObjectNamespace;
   // KV namespace for OAuth state (tokens, clients, authorization codes)
   OAUTH_KV: KVNamespace;
   // "true" to reject devices that never registered a device secret
