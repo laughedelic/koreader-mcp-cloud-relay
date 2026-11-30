@@ -313,6 +313,16 @@ export default {
     const url = new URL(request.url);
     const pathname = url.pathname;
 
+    // Domain verification for the ChatGPT plugin directory: only the exact
+    // token, as plain text
+    if (pathname === "/.well-known/openai-apps-challenge" && (request.method === "GET" || request.method === "HEAD")) {
+      const token = (env.OPENAI_APPS_CHALLENGE || "").trim();
+      if (!token) return new Response("Not found", { status: 404 });
+      return new Response(request.method === "HEAD" ? null : token, {
+        headers: { "Content-Type": "text/plain; charset=utf-8", "Cache-Control": "no-store" },
+      });
+    }
+
     if (PROTECTED_RESOURCE_METADATA_PATHS.has(pathname) && (request.method === "GET" || request.method === "HEAD")) {
       return protectedResourceMetadata(url.origin);
     }

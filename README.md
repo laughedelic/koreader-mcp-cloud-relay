@@ -320,6 +320,7 @@ Settings in `wrangler.toml` (`[vars]`):
 | `REQUIRE_DEVICE_SECRET` | `"false"` | Reject devices that register without a device secret |
 | `SNAPSHOT_MAX_BYTES` | `"262144"` | Largest snapshot the relay accepts (256 KB keeps an offline answer well inside the free plan's 10 ms of CPU time). `"0"` turns offline memory off, and 1 MB (`"1048576"`) is the most it can be |
 | `SNAPSHOT_MAX_RETENTION_DAYS` | `"30"` | Longest time a snapshot is kept |
+| `OPENAI_APPS_CHALLENGE` | `""` | Domain-verification token for the ChatGPT plugin directory, served as plain text at `/.well-known/openai-apps-challenge`. Empty: that path returns 404 |
 
 ## Testing
 

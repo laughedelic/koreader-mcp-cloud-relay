@@ -177,6 +177,9 @@ export interface Env {
   // "on" offers the built-in demo reader on the sign-in page ("Try it with a
   // sample book"); anything else turns it off, also for apps signed in to it
   DEMO_READER?: string;
+  // The ChatGPT plugin directory's domain-verification token, served as
+  // plain text at /.well-known/openai-apps-challenge (empty: not served)
+  OPENAI_APPS_CHALLENGE?: string;
   // Offline memory: largest snapshot a reader may store, in bytes
   // (default 1048576). "0" turns offline memory off on this relay.
   SNAPSHOT_MAX_BYTES?: string;
