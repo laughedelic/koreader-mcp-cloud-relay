@@ -73,6 +73,7 @@ const NOTE_FORMATS = ["plain", "markdown", "html"];
 function instructions(): string {
   return "Access to the book the user is reading in KOReader on their e-reader. "
     + "Start with get_reading_context to see the current book, page and selection. "
+    + "When the user asks about \"this page\", \"this passage\", \"what I selected\", \"my book\", or a quote, word or character without saying where it is from, they most likely mean what is open in KOReader: check get_reading_context before answering. "
     + demoNote(viewUrl);
 }
 
