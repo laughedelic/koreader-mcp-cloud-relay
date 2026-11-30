@@ -9,7 +9,8 @@
 import type { AuthRequest, OAuthHelpers } from "@cloudflare/workers-oauth-provider";
 import { Hono } from "hono";
 import type { Env } from "./types";
-import { DEMO_DEVICE_ID } from "./demo";
+import { DEMO_DEVICE_ID, SETUP_URL, demoEnabled, demoOpening } from "./demo";
+import { ICON_PNG_BASE64 } from "./icon";
 import { generateAppKey, publicJwk, upgradedKeyId, type AppKey } from "./memory-crypto";
 
 interface AuthEnv extends Env {
@@ -60,7 +61,53 @@ interface LoginPageOptions {
   lockedDeviceId?: string;
   legacyDeviceId?: string;
   showLegacy?: boolean;
+  /** Offer "Try it with a sample book" */
+  offerDemo?: boolean;
 }
+
+/** Light page styles shared by the sign-in page and the demo preview */
+const BASE_STYLES = `
+      * { box-sizing: border-box; }
+      body {
+        font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+        background: #f6f7f9; min-height: 100vh; margin: 0; padding: 24px;
+        display: flex; align-items: center; justify-content: center; color: #111827;
+      }
+      .card {
+        background: #fff; border-radius: 12px; padding: 28px; width: 100%; max-width: 420px;
+        box-shadow: 0 10px 30px rgba(0,0,0,0.08);
+      }
+      h1 { margin: 0 0 6px; font-size: 20px; font-weight: 600; }
+      .subtitle { color: #4b5563; margin: 0 0 20px; font-size: 14px; line-height: 1.5; }
+      .error {
+        background: #fef2f2; border: 1px solid #fecaca; color: #b91c1c;
+        padding: 10px 12px; border-radius: 8px; margin-bottom: 16px; font-size: 13px;
+      }
+      button {
+        width: 100%; margin-top: 18px; padding: 11px 20px; border: none; border-radius: 8px;
+        background: #111827; color: #fff; font-size: 15px; font-weight: 500; cursor: pointer;
+      }
+      button:disabled { background: #6b7280; cursor: progress; }
+      button.secondary { background: #fff; color: #111827; border: 1px solid #d1d5db; }
+      a { color: #1d4ed8; }`;
+
+/** Disable a form's button once it is sent, and show that it was */
+const SUBMIT_ONCE_SCRIPT = `
+      document.querySelectorAll("form[data-once]").forEach(function (form) {
+        var button = form.querySelector("button[type=submit]");
+        var label = button.textContent;
+        var sent = false;
+        form.addEventListener("submit", function (event) {
+          if (sent) { event.preventDefault(); return; }
+          sent = true;
+          button.disabled = true;
+          button.textContent = form.getAttribute("data-once");
+        });
+        // Coming back to this page from the browser history: allow a new try
+        window.addEventListener("pageshow", function (event) {
+          if (event.persisted) { sent = false; button.disabled = false; button.textContent = label; }
+        });
+      });`;
 
 function renderLoginPage(opts: LoginPageOptions): string {
   const client = opts.clientName ? escapeHtml(opts.clientName.slice(0, 80)) : "Your AI app";
@@ -81,23 +128,9 @@ function renderLoginPage(opts: LoginPageOptions): string {
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>Connect to KOReader</title>
+    <link rel="icon" href="/favicon.png" type="image/png">
     <style>
-      * { box-sizing: border-box; }
-      body {
-        font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
-        background: #f6f7f9; min-height: 100vh; margin: 0; padding: 24px;
-        display: flex; align-items: center; justify-content: center; color: #111827;
-      }
-      .card {
-        background: #fff; border-radius: 12px; padding: 28px; width: 100%; max-width: 420px;
-        box-shadow: 0 10px 30px rgba(0,0,0,0.08);
-      }
-      h1 { margin: 0 0 6px; font-size: 20px; font-weight: 600; }
-      .subtitle { color: #4b5563; margin: 0 0 20px; font-size: 14px; line-height: 1.5; }
-      .error {
-        background: #fef2f2; border: 1px solid #fecaca; color: #b91c1c;
-        padding: 10px 12px; border-radius: 8px; margin-bottom: 16px; font-size: 13px;
-      }
+${BASE_STYLES}
       .form-group { margin-bottom: 14px; }
       label { display: block; font-weight: 500; margin-bottom: 6px; color: #374151; font-size: 13px; }
       input[type="text"], input[type="password"] {
@@ -110,11 +143,6 @@ function renderLoginPage(opts: LoginPageOptions): string {
       }
       input:focus { outline: none; border-color: #111827; box-shadow: 0 0 0 3px rgba(17,24,39,0.08); }
       .hint { font-size: 12px; color: #6b7280; margin-top: 6px; }
-      button {
-        width: 100%; margin-top: 18px; padding: 11px 20px; border: none; border-radius: 8px;
-        background: #111827; color: #fff; font-size: 15px; font-weight: 500; cursor: pointer;
-      }
-      button:disabled { background: #6b7280; cursor: progress; }
       details { margin-top: 22px; border-top: 1px solid #e5e7eb; padding-top: 14px; }
       summary { cursor: pointer; font-size: 13px; color: #4b5563; }
       details .form-group:first-of-type { margin-top: 14px; }
@@ -123,6 +151,9 @@ function renderLoginPage(opts: LoginPageOptions): string {
         margin: 14px 0; font-size: 13px; color: #4b5563;
       }
       code { font-family: "SF Mono", Monaco, monospace; background: #e5e7eb; padding: 2px 6px; border-radius: 4px; color: #111827; }
+      .demo-offer { margin-top: 22px; border-top: 1px solid #e5e7eb; padding-top: 16px; }
+      .demo-offer p { margin: 0; font-size: 13px; color: #4b5563; line-height: 1.5; }
+      .demo-offer button { margin-top: 12px; }
     </style>
   </head>
   <body>
@@ -133,7 +164,7 @@ function renderLoginPage(opts: LoginPageOptions): string {
 
       ${opts.error ? `<div class="error">${escapeHtml(opts.error)}</div>` : ""}
 
-      <form method="POST" action="/authorize" id="signin">
+      <form method="POST" action="/authorize" id="signin" data-once="Connecting\u2026">
         <input type="hidden" name="oauth_state" value="${escapeHtml(opts.oauthState)}">
 
         <div class="form-group">
@@ -156,12 +187,17 @@ function renderLoginPage(opts: LoginPageOptions): string {
 
         <button type="submit" id="connect">Connect</button>
       </form>
+
+      ${opts.offerDemo ? `<form method="POST" action="/authorize" class="demo-offer">
+        <input type="hidden" name="oauth_state" value="${escapeHtml(opts.oauthState)}">
+        <input type="hidden" name="step" value="demo-preview">
+        <p><strong>No KOReader at hand?</strong> Try it first with a sample book on a demo reader.</p>
+        <button type="submit" class="secondary">Try it with a sample book</button>
+      </form>` : ""}
     </div>
     <script>
       (function () {
-        var form = document.getElementById("signin");
         var code = document.getElementById("pairing_code");
-        var button = document.getElementById("connect");
         // Show the code as "123 456", like the reader does (longer codes stay as typed)
         code.addEventListener("input", function () {
           var digits = code.value.replace(/\\D/g, "");
@@ -170,29 +206,118 @@ function renderLoginPage(opts: LoginPageOptions): string {
           }
         });
         // A code works once: submit it only once, and show that it was sent
-        var sent = false;
-        form.addEventListener("submit", function (event) {
-          if (sent) { event.preventDefault(); return; }
-          sent = true;
-          button.disabled = true;
-          button.textContent = "Connecting\u2026";
-        });
-        // Coming back to this page from the browser history: allow a new try
-        window.addEventListener("pageshow", function (event) {
-          if (event.persisted) { sent = false; button.disabled = false; button.textContent = "Connect"; }
-        });
+        ${SUBMIT_ONCE_SCRIPT}
       })();
     </script>
   </body>
 </html>`;
 }
 
-/** The demo code: a configured secret of 8+ digits, compared in constant time */
-function isDemoCode(code: string, demo: string | undefined): boolean {
-  if (!demo || !/^\d{8,16}$/.test(demo) || code.length !== demo.length) return false;
-  let diff = 0;
-  for (let i = 0; i < code.length; i++) diff |= code.charCodeAt(i) ^ demo.charCodeAt(i);
-  return diff === 0;
+/** Things to ask the demo reader, shown before connecting to it */
+const DEMO_PROMPTS = [
+  "What am I reading? Explain this page in a few sentences.",
+  "Find where Alice cries a pool of tears and take me there.",
+  "Highlight Alice's line about a book without pictures and add a note on why it matters.",
+  "Quiz me on the first chapter.",
+];
+
+/**
+ * The step between "Try it with a sample book" and connecting: the demo
+ * reader as it would look, and what to ask it. Connecting happens only
+ * from here, so the page doesn't vanish into the app before it is read.
+ */
+function renderDemoPage(opts: { oauthState: string; clientName?: string; error?: string }): string {
+  const client = opts.clientName ? escapeHtml(opts.clientName.slice(0, 80)) : "your AI app";
+  const book = demoOpening();
+  const chapterName = book.chapter.replace(/^CHAPTER [IVXLC]+\.\s*/, "");
+  return `<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Try KOReader with a sample book</title>
+    <link rel="icon" href="/favicon.png" type="image/png">
+    <style>
+      ${BASE_STYLES}
+      .card { max-width: 820px; display: grid; grid-template-columns: minmax(0, 5fr) minmax(0, 6fr); gap: 32px; align-items: center; }
+      @media (max-width: 680px) {
+        .card { grid-template-columns: 1fr; gap: 22px; padding: 22px; }
+        .reader { width: min(100%, 250px); margin: 0 auto; }
+      }
+      /* The e-reader, drawn like the one on the plugin's website */
+      .reader {
+        position: relative; padding: 4.5% 4.5% 10%; border-radius: 22px; background: #2b2b29;
+        box-shadow: 0 18px 36px -18px rgba(0,0,0,0.5);
+      }
+      .screen {
+        container-type: inline-size; aspect-ratio: 3 / 4; overflow: hidden; position: relative;
+        background: #e9e9e2; color: #1c1c1c;
+      }
+      .page {
+        height: 100%; display: flex; flex-direction: column; padding: 3cqw 7cqw 0; font-family: "Iowan Old Style", Georgia, serif; font-size: 4.4cqw; line-height: 1.5;
+      }
+      .head, .status { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; font-size: 3.1cqw; line-height: 1.2; }
+      .head { margin-bottom: 4cqw; }
+      .mcp {
+        position: absolute; top: 2.4cqw; right: 3cqw; font-family: -apple-system, BlinkMacSystemFont, sans-serif;
+        font-size: 2.9cqw; font-weight: 600; display: flex; align-items: center; gap: 0.8cqw;
+      }
+      .mcp svg { width: 4.4cqw; height: 3.2cqw; fill: currentColor; }
+      .chapter { margin: 0 0 3cqw; font-size: 4.8cqw; text-align: center; font-weight: 600; }
+      .text { flex: 1; overflow: hidden; text-align: justify; hyphens: auto; }
+      .text p { margin: 0; }
+      .text p + p { text-indent: 1.3em; }
+      .status { padding: 1.6cqw 0 2cqw; text-align: center; }
+      .status::before { content: ""; display: block; height: 0.5cqw; margin-bottom: 1.2cqw; background: linear-gradient(to right, #1c1c1c 2%, #b9b9b1 0); }
+      .brand {
+        position: absolute; inset: auto 0 0; height: 10%; display: grid; place-items: center;
+        color: #8d8d86; font-size: 11px; font-weight: 600; letter-spacing: 0.14em;
+      }
+      .prompts { list-style: none; margin: 0 0 16px; padding: 0; display: grid; gap: 8px; }
+      .prompts li {
+        background: #f3f4f6; border-radius: 10px; padding: 9px 12px; font-size: 14px; line-height: 1.4;
+      }
+      .note { font-size: 12.5px; color: #6b7280; line-height: 1.5; margin: 0; }
+      .back { display: block; text-align: center; margin-top: 12px; font-size: 13px; color: #4b5563; }
+    </style>
+  </head>
+  <body>
+    <main class="card">
+      <div class="reader" aria-hidden="true">
+        <div class="screen"><div class="page">
+          <div class="head">${escapeHtml(book.title)}</div>
+          <span class="mcp">MCP <svg viewBox="0 0 22 16"><path d="M6 15.5a5 5 0 0 1-.8-9.9A6.5 6.5 0 0 1 17.6 7 4.3 4.3 0 0 1 17 15.5z"/></svg></span>
+          <p class="chapter">${escapeHtml(book.chapter)}</p>
+          <div class="text" lang="en">${book.paragraphs.map(p => `<p>${escapeHtml(p)}</p>`).join("")}</div>
+          <div class="status">${escapeHtml(chapterName)} &nbsp; 1 / ${book.totalPages}</div>
+        </div></div>
+        <span class="brand">KOReader</span>
+      </div>
+      <div>
+        <h1>Try it with a sample book</h1>
+        <p class="subtitle">This demo reader has <em>${escapeHtml(book.title)}</em> open at the first page.
+          Connect it to ${client}, then ask about the book in a chat. For example:</p>
+        <ul class="prompts">${DEMO_PROMPTS.map(p => `<li>${escapeHtml(p)}</li>`).join("")}</ul>
+        <p class="note">In the demo, page turns, highlights and notes aren't saved. To use your own reader,
+          <a href="${SETUP_URL}" target="_blank" rel="noopener">install the KOReader plugin</a>,
+          then disconnect and reconnect this connector in ${client} and enter the code from your reader.</p>
+        ${opts.error ? `<div class="error" style="margin-top:16px">${escapeHtml(opts.error)}</div>` : ""}
+        <form method="POST" action="/authorize" data-once="Connecting…">
+          <input type="hidden" name="oauth_state" value="${escapeHtml(opts.oauthState)}">
+          <input type="hidden" name="step" value="demo">
+          <button type="submit">Connect the demo to ${client}</button>
+        </form>
+        <a class="back" href="javascript:history.back()">Back to the pairing code</a>
+      </div>
+    </main>
+    <script>${SUBMIT_ONCE_SCRIPT}</script>
+  </body>
+</html>`;
+}
+
+/** The demo is offered unless it is off, or the sign-in is for one particular reader */
+function offersDemo(env: Env, lockedDeviceId: string | undefined): boolean {
+  return demoEnabled(env) && (!lockedDeviceId || lockedDeviceId === DEMO_DEVICE_ID);
 }
 
 function encodeOAuthState(info: AuthRequest): string {
@@ -219,6 +344,7 @@ app.get("/authorize", async (c) => {
     oauthState: encodeOAuthState(oauthReqInfo),
     clientName: clientInfo.clientName,
     lockedDeviceId: resourceDeviceId || undefined,
+    offerDemo: offersDemo(c.env, resourceDeviceId || undefined),
   }));
 });
 
@@ -238,6 +364,7 @@ app.post("/authorize", async (c) => {
   const pairingCode = field("pairing_code").replace(/\s+/g, "");
   const deviceIdInput = field("device_id").toLowerCase();
   const passcode = field("passcode");
+  const step = field("step");
 
   if (!oauthState) {
     return c.text("Missing OAuth state", 400);
@@ -262,17 +389,37 @@ app.post("/authorize", async (c) => {
     lockedDeviceId,
     legacyDeviceId: deviceIdInput,
     showLegacy,
+    offerDemo: offersDemo(c.env, lockedDeviceId),
   }), status);
+
+  // "Try it with a sample book": first the demo reader and what to ask it
+  const wantsDemo = (step === "demo-preview" || step === "demo") && offersDemo(c.env, lockedDeviceId);
+  if (step === "demo-preview" && wantsDemo) {
+    return c.html(renderDemoPage({ oauthState, clientName: clientInfo.clientName }));
+  }
 
   let deviceId: string;
   let demo = false;
   try {
-    if (pairingCode) {
-      // The demo code goes through the same guess limits as pairing codes
-      // On a sign-in locked to another reader the demo code is just a wrong
-      // guess, counted like any other so it reveals nothing
-      demo = isDemoCode(pairingCode, c.env.DEMO_PAIRING_CODE)
-        && (!lockedDeviceId || lockedDeviceId === DEMO_DEVICE_ID);
+    if (step === "demo" && wantsDemo) {
+      // Anyone can do this, so it is counted per IP and relay-wide
+      const stub = c.env.PAIRING_INDEX.get(c.env.PAIRING_INDEX.idFromName("global"));
+      const res = await stub.fetch(new Request("http://internal/demo", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ ip: c.req.header("CF-Connecting-IP") || "unknown" }),
+      }));
+      if (!res.ok) {
+        const body = await res.json().catch(() => ({})) as { error?: string };
+        return c.html(renderDemoPage({
+          oauthState,
+          clientName: clientInfo.clientName,
+          error: body.error || "The demo isn't available right now. Please try again later.",
+        }), res.status === 429 ? 429 : 503);
+      }
+      demo = true;
+      deviceId = DEMO_DEVICE_ID;
+    } else if (pairingCode) {
       const stub = c.env.PAIRING_INDEX.get(c.env.PAIRING_INDEX.idFromName("global"));
       const res = await stub.fetch(new Request("http://internal/redeem", {
         method: "POST",
@@ -281,14 +428,13 @@ app.post("/authorize", async (c) => {
           code: pairingCode,
           ip: c.req.header("CF-Connecting-IP") || "unknown",
           deviceId: lockedDeviceId,
-          demo,
         }),
       }));
-      const body = await res.json() as { deviceId?: string; demo?: boolean; error?: string };
-      if (!res.ok || !(body.deviceId || (demo && body.demo))) {
+      const body = await res.json() as { deviceId?: string; error?: string };
+      if (!res.ok || !body.deviceId) {
         return fail(body.error || "That code didn't work. Get a new one on your reader.", res.status === 429 ? 429 : 401);
       }
-      deviceId = demo ? DEMO_DEVICE_ID : body.deviceId!;
+      deviceId = body.deviceId;
     } else {
       deviceId = lockedDeviceId || deviceIdInput;
       if (!deviceId || !passcode) {
@@ -510,6 +656,17 @@ app.delete("/connected-apps/:id", async (c) => {
 });
 
 /**
+ * GET /favicon.ico, /favicon.png - The plugin's icon, which AI apps show
+ * next to the connector
+ */
+const iconBytes = Uint8Array.from(atob(ICON_PNG_BASE64), ch => ch.charCodeAt(0));
+for (const path of ["/favicon.ico", "/favicon.png"]) {
+  app.get(path, () => new Response(iconBytes, {
+    headers: { "Content-Type": "image/png", "Cache-Control": "public, max-age=86400" },
+  }));
+}
+
+/**
  * GET / - Home page with instructions
  */
 app.get("/", (c) => {
@@ -522,6 +679,7 @@ app.get("/", (c) => {
         <meta charset="UTF-8">
         <meta name="viewport" content="width=device-width, initial-scale=1.0">
         <title>MCP Relay for KOReader</title>
+        <link rel="icon" href="/favicon.png" type="image/png">
         <style>
           * { box-sizing: border-box; }
           body {

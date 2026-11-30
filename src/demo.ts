@@ -3,9 +3,9 @@
  *
  * A built-in stand-in for a KOReader device, so connector directory
  * reviewers (and curious users) can try every tool without an e-reader.
- * It is reached by signing in with the DEMO_PAIRING_CODE secret, which
- * grants the device ID "demo-reader". If the secret is unset, there is no
- * demo.
+ * Anyone can sign in to it with "Try it with a sample book" on the sign-in
+ * page, which grants the device ID "demo-reader". DEMO_READER = "on" turns
+ * it on; demo grants expire after DEMO_GRANT_TTL_SECONDS.
  *
  * It serves the first three chapters of "Alice's Adventures in Wonderland"
  * (public domain) with the plugin's own tool, resource and prompt
@@ -21,6 +21,34 @@ import data from "./demo-data.json";
 
 export const DEMO_DEVICE_ID = "demo-reader";
 
+/** Demo grants (and their refresh tokens) last this long */
+export const DEMO_GRANT_TTL_SECONDS = 30 * 24 * 60 * 60;
+
+export function demoEnabled(env: { DEMO_READER?: string }): boolean {
+  return env.DEMO_READER === "on";
+}
+
+export const SETUP_URL = "https://laughedelic.github.io/mcp.koplugin/setup.html";
+
+/** Told to the assistant, so it can tell the user what this is */
+export const DEMO_NOTE = "This is the KOReader MCP demo: a sample book on a pretend e-reader, "
+  + "not the user's own reader. Highlights and notes made here are not saved. "
+  + "To use their own e-reader, the user installs the KOReader MCP plugin in KOReader "
+  + `(${SETUP_URL}), then disconnects and reconnects this connector `
+  + "and enters the pairing code from the reader.";
+
+/** The start of the book, as the reader shows it on the sign-in page */
+export function demoOpening(): { title: string; author: string; chapter: string; paragraphs: string[]; totalPages: number } {
+  const first = data.book.chapters[0];
+  return {
+    title: data.book.title,
+    author: data.book.authors,
+    chapter: first.title,
+    paragraphs: first.paragraphs.slice(0, 3),
+    totalPages: PAGES.length,
+  };
+}
+
 const PROTOCOL_VERSIONS = ["2025-11-25", "2025-06-18", "2025-03-26"];
 const META_PROTOCOL_VERSION = "io.modelcontextprotocol/protocolVersion";
 const PAGE_CHARS = 1800;
@@ -31,7 +59,7 @@ const MAX_SESSIONS = 200;
 
 const INSTRUCTIONS = "Access to the book the user is reading in KOReader on their e-reader. "
   + "Start with get_reading_context to see the current book, page and selection. "
-  + "(This is a demo reader with a sample book.)";
+  + DEMO_NOTE;
 
 interface Page {
   number: number;
@@ -157,6 +185,7 @@ function readingContext(before = 0, after = 0) {
     book: { title: data.book.title, authors: data.book.authors, total_pages: PAGES.length },
     chapter: chapterInfo(state.currentPage),
     current_page: { number: state.currentPage, text: pageText(state.currentPage) },
+    demo: DEMO_NOTE,
   };
   const b = Math.max(0, Math.min(5, Math.floor(before)));
   const a = Math.max(0, Math.min(5, Math.floor(after)));

@@ -144,7 +144,18 @@ export class App {
     this.nextId = 1;
   }
 
+  /** Pair with a reader's one-time code */
   async pair(code) {
+    await this.signIn({ pairing_code: code });
+  }
+
+  /** "Try it with a sample book": the preview page, then connect from it */
+  async pairDemo() {
+    await this.signIn({ step: "demo" }, { step: "demo-preview" });
+  }
+
+  /** Register, open the sign-in page, send `form` (after `preview`), exchange the code */
+  async signIn(form, preview) {
     let res = await fetch(`${BASE}/oauth/register`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
@@ -171,13 +182,23 @@ export class App {
     });
     res = await fetch(`${BASE}/authorize?${query}`);
     assert.equal(res.status, 200);
-    const oauthState = (await res.text()).match(/name="oauth_state"\s+value="([^"]+)"/)?.[1];
+    this.signInPage = await res.text();
+    const oauthState = this.signInPage.match(/name="oauth_state"\s+value="([^"]+)"/)?.[1];
     assert.ok(oauthState, "sign-in page carries the OAuth state");
+
+    if (preview) {
+      res = await fetch(`${BASE}/authorize`, {
+        method: "POST",
+        body: new URLSearchParams({ oauth_state: oauthState, ...preview }),
+      });
+      this.previewPage = await res.text();
+      assert.equal(res.status, 200, this.previewPage);
+    }
 
     res = await fetch(`${BASE}/authorize`, {
       method: "POST",
       redirect: "manual",
-      body: new URLSearchParams({ oauth_state: oauthState, pairing_code: code }),
+      body: new URLSearchParams({ oauth_state: oauthState, ...form }),
     });
     assert.equal(res.status, 302, await res.clone().text());
     const authCode = new URL(res.headers.get("Location")).searchParams.get("code");

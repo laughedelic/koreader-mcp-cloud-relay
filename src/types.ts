@@ -172,9 +172,9 @@ export interface Env {
   OAUTH_KV: KVNamespace;
   // "true" to reject devices that never registered a device secret
   REQUIRE_DEVICE_SECRET?: string;
-  // Secret pairing code (8+ digits) that signs in to the built-in demo reader;
-  // unset means no demo. Set with: wrangler secret put DEMO_PAIRING_CODE
-  DEMO_PAIRING_CODE?: string;
+  // "on" offers the built-in demo reader on the sign-in page ("Try it with a
+  // sample book"); anything else turns it off, also for apps signed in to it
+  DEMO_READER?: string;
   // Offline memory: largest snapshot a reader may store, in bytes
   // (default 1048576). "0" turns offline memory off on this relay.
   SNAPSHOT_MAX_BYTES?: string;

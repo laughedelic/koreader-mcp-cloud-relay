@@ -19,6 +19,9 @@ REQUIRE_DEVICE_SECRET = "false"
 # Largest snapshot in bytes ("0" turns the feature off) and longest retention.
 SNAPSHOT_MAX_BYTES = "262144"
 SNAPSHOT_MAX_RETENTION_DAYS = "30"
+# The demo reader: a sample book anyone can try from the sign-in page before
+# installing the plugin. "off" hides it and cuts off apps signed in to it.
+DEMO_READER = "on"
 
 # Durable Objects binding
 [[durable_objects.bindings]]

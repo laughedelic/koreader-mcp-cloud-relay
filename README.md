@@ -11,6 +11,7 @@ A secure HTTP long-polling relay that enables remote access to KOReader MCP serv
 - **Device-Based IDs**: IDs derived from your device model (e.g., `KoboClara-abc1`)
 - **Zero-Knowledge Passcode**: Passcode is generated and hashed on-device, never sent in plaintext
 - **Offline answers**: When the reader is asleep or away, AI apps get a clear "reader offline" answer instead of an error
+- **Demo reader**: "Try it with a sample book" on the sign-in page connects to a built-in reader with a public-domain book, no e-reader needed
 - **Offline memory (optional)**: The reader can save an encrypted copy of what is being read, so paired AI apps can still discuss it while the reader is offline
 
 ## How It Works
@@ -145,15 +146,15 @@ The relay implements RFC 9728 Protected Resource Metadata:
 
 Your relay will be available at: `https://mcp-relay.<your-subdomain>.workers.dev/`
 
-### Demo reader (optional)
+### Demo reader
 
-Set a secret pairing code of 8 to 16 digits to enable a built-in demo reader:
+The sign-in page offers **Try it with a sample book**, so people can try the connector before they install the plugin. It first shows the demo reader and a few things to ask, then connects the AI app to `demo-reader`, which the Worker answers itself with the plugin's tools, resources and prompts over a public-domain sample book (*Alice's Adventures in Wonderland*, chapters I to III). Its answers say that it is a demo and how to connect a real reader (install the plugin, then reconnect the connector with the reader's pairing code).
 
-```bash
-bun run wrangler secret put DEMO_PAIRING_CODE
-```
-
-Signing in with that code connects the AI app to `demo-reader`, which the Worker answers itself with the plugin's tools, resources and prompts over a public-domain sample book (*Alice's Adventures in Wonderland*, chapters I to III). It exists so connector directory reviewers can try every tool without an e-reader. Page turns and highlights live only in the Worker's memory, separately for each sign-in. The demo code counts against the same wrong-guess limits as pairing codes, and removing the secret turns the demo off, including for apps already signed in. It speaks MCP 2025-03-26 to 2025-11-25. The tool definitions come from the plugin (`src/demo-data.json`); regenerate them when the plugin's tools change.
+- Page turns and highlights live only in the Worker's memory, separately for each sign-in. Nothing is stored.
+- Demo sign-ins are limited to 20 per IP and 1000 relay-wide per hour, and demo grants expire after 30 days.
+- It isn't offered on a device-specific URL (`/<device-id>/mcp`).
+- `DEMO_READER = "on"` in `wrangler.toml` turns it on. Anything else hides it and cuts off apps already signed in to it.
+- It speaks MCP 2025-03-26 to 2025-11-25. The tool definitions come from the plugin (`src/demo-data.json`); update them when the plugin's tools change.
 
 ## When the reader is offline
 

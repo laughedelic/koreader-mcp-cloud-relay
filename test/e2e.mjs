@@ -313,6 +313,26 @@ async function main() {
   assert.match(result.text, /could not be read/);
   ok("a snapshot with an impossible page number is not used");
 
+  // The demo reader: anyone can try it from the sign-in page
+  const demo = new App("Demo App");
+  await demo.pairDemo();
+  assert.match(demo.signInPage, /Try it with a sample book/);
+  assert.match(demo.previewPage, /Alice/);
+  assert.match(demo.previewPage, /Connect the demo to Demo App/);
+  ok("sign-in page offers the demo, with a preview before connecting");
+  result = await demo.tool("get_reading_context");
+  assert.match(result.text, /Alice's Adventures in Wonderland/);
+  assert.match(result.text, /KOReader MCP demo/);
+  ok("demo reader answers and says it is a demo");
+  result = await demo.tool("goto_page", { page: 3 });
+  assert.notEqual(result.isError, true, result.text);
+  ok("demo reader turns pages");
+
+  res = await fetch(`${BASE}/favicon.ico`);
+  assert.equal(res.status, 200);
+  assert.equal(res.headers.get("Content-Type"), "image/png");
+  ok("relay serves a favicon");
+
   console.log(`\n${passed} checks passed`);
 }
 

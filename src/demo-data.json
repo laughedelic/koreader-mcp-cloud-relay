@@ -132,7 +132,8 @@
     "destructiveHint": false,
     "idempotentHint": true,
     "openWorldHint": false,
-    "readOnlyHint": true
+    "readOnlyHint": true,
+    "title": "Get reading context"
    },
    "description": "Get the current reading context including book metadata, current chapter, page text, and selection (if any). This is the primary way to understand what the user is currently reading.",
    "inputSchema": {
@@ -156,7 +157,8 @@
     "destructiveHint": false,
     "idempotentHint": true,
     "openWorldHint": false,
-    "readOnlyHint": true
+    "readOnlyHint": true,
+    "title": "Get book metadata"
    },
    "description": "Get full metadata about the currently open book (title, authors, language, series, description, format, page count, reading progress). Use this for detailed book information. The book://current/metadata resource provides the same data.",
    "inputSchema": {
@@ -171,7 +173,8 @@
     "destructiveHint": false,
     "idempotentHint": true,
     "openWorldHint": false,
-    "readOnlyHint": true
+    "readOnlyHint": true,
+    "title": "Read pages"
    },
    "description": "Read text content from specific pages. Use this to explore context beyond the current page, such as reading ahead, going back, or reading a specific chapter.",
    "inputSchema": {
@@ -195,7 +198,8 @@
     "destructiveHint": false,
     "idempotentHint": true,
     "openWorldHint": false,
-    "readOnlyHint": true
+    "readOnlyHint": true,
+    "title": "Search book"
    },
    "description": "Search for text in the current book",
    "inputSchema": {
@@ -222,7 +226,8 @@
     "destructiveHint": false,
     "idempotentHint": true,
     "openWorldHint": false,
-    "readOnlyHint": false
+    "readOnlyHint": false,
+    "title": "Go to page"
    },
    "description": "Navigate to a specific page in the book",
    "inputSchema": {
@@ -245,7 +250,8 @@
     "destructiveHint": true,
     "idempotentHint": false,
     "openWorldHint": false,
-    "readOnlyHint": false
+    "readOnlyHint": false,
+    "title": "Highlight or add note"
    },
    "description": "Add a highlight or note to text. Creates a highlight when note is omitted. Behavior depends on inputs: (1) No text/positions: uses the current UI selection (fails if none). (2) Only start/end positions: annotates that location (e.g. positions from search_book results; reflowable books only, use text for PDF and DjVu). (3) Only text: searches for the text in the book to find its position automatically.",
    "inputSchema": {

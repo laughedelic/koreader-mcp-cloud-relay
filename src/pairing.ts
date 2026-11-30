@@ -20,6 +20,10 @@ const FAILURE_WINDOW_MS = 10 * 60_000;
 const PER_IP_MAX_FAILURES = 10;
 const GLOBAL_MAX_FAILURES = 100;
 const MINTS_PER_DEVICE_PER_HOUR = 20;
+// Demo sign-ins: generous for people, but a script can't mint grants without end
+const DEMO_WINDOW_MS = 60 * 60_000;
+const DEMO_PER_IP = 20;
+const DEMO_GLOBAL = 1000;
 
 interface PairingEntry {
   deviceId: string;
@@ -78,8 +82,9 @@ export class PairingIndex implements DurableObject {
           return this.mint(String(body.deviceId || ""));
         case "redeem":
           return this.redeem(String(body.code || ""), String(body.ip || "unknown"),
-            typeof body.deviceId === "string" && body.deviceId ? body.deviceId : undefined,
-            body.demo === true);
+            typeof body.deviceId === "string" && body.deviceId ? body.deviceId : undefined);
+        case "demo":
+          return this.demo(String(body.ip || "unknown"));
         case "revoke-device":
           await this.dropDeviceCode(String(body.deviceId || ""));
           return json({ ok: true });
@@ -125,11 +130,9 @@ export class PairingIndex implements DurableObject {
   /**
    * Exchange a code for its device ID, once. With `expectedDeviceId` (sign-in
    * started from a device-specific URL) a code for another device counts as
-   * a wrong guess and stays valid for its own device. With `demo` the caller
-   * has matched the demo reader's code, which is accepted only within the
-   * same guess limits.
+   * a wrong guess and stays valid for its own device.
    */
-  private async redeem(code: string, ip: string, expectedDeviceId?: string, demo = false): Promise<Response> {
+  private async redeem(code: string, ip: string, expectedDeviceId?: string): Promise<Response> {
     const now = Date.now();
     const ipKey = `fail-ip:${ip}`;
     const globalKey = "fail-global";
@@ -146,9 +149,6 @@ export class PairingIndex implements DurableObject {
         code: "TOO_MANY_ATTEMPTS",
       }, 429);
     }
-
-    // The caller already matched the demo code; it only needed the limit check
-    if (demo) return json({ demo: true });
 
     const normalized = code.replace(/\D/g, "");
     let entry: PairingEntry | undefined;
@@ -179,6 +179,21 @@ export class PairingIndex implements DurableObject {
     return json({ deviceId: entry.deviceId });
   }
 
+  /** Count a demo sign-in, per IP and relay-wide; refuse past the limits */
+  private async demo(ip: string): Promise<Response> {
+    const now = Date.now();
+    const ipKey = `demo-ip:${ip}`;
+    const perIp = await this.bumpWindow(ipKey, DEMO_WINDOW_MS, now, false);
+    const global = await this.bumpWindow("demo-global", DEMO_WINDOW_MS, now, false);
+    if (perIp.count >= DEMO_PER_IP || global.count >= DEMO_GLOBAL) {
+      return json({ error: "The demo is busy right now. Please try again later.", code: "DEMO_BUSY" }, 429);
+    }
+    await this.bumpWindow(ipKey, DEMO_WINDOW_MS, now, true);
+    await this.bumpWindow("demo-global", DEMO_WINDOW_MS, now, true);
+    await this.sweepExpired(now);
+    return json({ ok: true });
+  }
+
   private async dropDeviceCode(deviceId: string): Promise<void> {
     if (!deviceId) return;
     const previous = await this.state.storage.get<string>(`device:${deviceId}`);
@@ -198,7 +213,7 @@ export class PairingIndex implements DurableObject {
         if (current === key) await this.state.storage.delete(`device:${entry.deviceId}`);
       }
     }
-    for (const prefix of ["fail-ip:", "mints:"]) {
+    for (const prefix of ["fail-ip:", "mints:", "demo-ip:"]) {
       const windows = await this.state.storage.list<Window>({ prefix });
       for (const [key, window] of windows) {
         if (window.resetAt <= now) await this.state.storage.delete(key);
