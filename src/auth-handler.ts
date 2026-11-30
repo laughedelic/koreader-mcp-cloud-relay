@@ -710,7 +710,8 @@ function renderDemoViewPage(view: string): string {
       ${READER_STYLES}
       .reader { width: min(100%, 520px); margin: 0 auto; }
       .page { font-size: 3.6cqw; }
-      .text { overflow-y: auto; scrollbar-width: none; }
+      /* The whole page always shows, like on a real reader: no scrolling inside the screen */
+      .text { overflow: hidden; }
       .side h1 { margin-bottom: 8px; }
       .side p { color: #4b5563; font-size: 14px; line-height: 1.5; margin: 0 0 12px; }
       .live { display: inline-flex; align-items: center; gap: 6px; font-size: 12.5px; color: #4b5563; margin-bottom: 14px; }
@@ -774,7 +775,7 @@ function renderDemoViewPage(view: string): string {
         var live = document.getElementById("live");
         var notesBox = document.getElementById("notes-box");
         var notes = document.getElementById("notes");
-        var version = -1, shownPage = 0, idleSince = Date.now(), timer = null;
+        var version = -1, idleSince = Date.now(), timer = null;
         var POLL_MS = 3000, IDLE_MS = 15 * 60 * 1000;
 
         function el(tag, cls, content) {
@@ -783,6 +784,18 @@ function renderDemoViewPage(view: string): string {
           if (content !== undefined) node.textContent = content;
           return node;
         }
+        // Shrink the type until the whole page fits the screen, as a reader
+        // would lay it out, so the page never needs scrolling
+        function fit() {
+          var size = 100;
+          text.style.fontSize = "";
+          text.scrollTop = 0;
+          while (text.scrollHeight > text.clientHeight + 1 && size > 50) {
+            size -= 4;
+            text.style.fontSize = size + "%";
+          }
+        }
+        window.addEventListener("resize", fit);
         function render(s) {
           text.textContent = "";
           notes.textContent = "";
@@ -807,11 +820,7 @@ function renderDemoViewPage(view: string): string {
           notesBox.hidden = noted === 0;
           status.textContent = s.chapter + " · " + s.page + " / " + s.totalPages;
           page.style.setProperty("--progress", Math.max(1, Math.round(100 * s.page / s.totalPages)) + "%");
-          // Bring the first highlight into view, else the top of a new page
-          var mark = text.querySelector("mark");
-          if (mark) text.scrollTop = Math.max(0, mark.offsetTop - text.offsetTop - text.clientHeight / 3);
-          else if (s.page !== shownPage) text.scrollTop = 0;
-          shownPage = s.page;
+          fit();
           prev.disabled = s.page <= 1 || s.ended;
           next.disabled = s.page >= s.totalPages || s.ended;
           if (s.ended) showEnded();
@@ -854,8 +863,6 @@ function renderDemoViewPage(view: string): string {
         }
         [prev, next].forEach(function (button) {
           button.addEventListener("click", function () { turn(Number(button.getAttribute("data-by"))); });
-          // The sides cover the edge of the text: let it scroll from there too
-          button.addEventListener("wheel", function (event) { text.scrollTop += event.deltaY; }, { passive: true });
         });
         document.addEventListener("keydown", function (event) {
           if (event.target.closest && event.target.closest("input, textarea")) return;
