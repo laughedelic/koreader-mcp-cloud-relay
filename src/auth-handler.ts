@@ -290,6 +290,57 @@ const DEMO_PROMPTS = [
   "Quiz me on the first chapter.",
 ];
 
+/** The prompts as buttons that copy themselves, to paste into a chat */
+function promptList(): string {
+  return `<ul class="prompts">${DEMO_PROMPTS.map(p =>
+    `<li><button type="button" class="copy" title="Copy">` +
+    `<span class="words">${escapeHtml(p)}</span><span class="hint">Copy</span></button></li>`).join("")}</ul>`;
+}
+
+/** Looks of promptList(); the page sets the card colour with --prompt-bg */
+const PROMPT_STYLES = `
+      .prompts { list-style: none; margin: 0 0 16px; padding: 0; display: grid; gap: 8px; }
+      .prompts .copy {
+        display: flex; align-items: flex-start; gap: 10px; width: 100%; margin: 0; padding: 9px 12px;
+        background: var(--prompt-bg, #f3f4f6); color: inherit; border: 1px solid transparent; border-radius: 10px;
+        font: inherit; font-size: 14px; font-weight: 400; line-height: 1.4; text-align: left; cursor: copy;
+        box-shadow: var(--prompt-shadow, none);
+      }
+      .prompts .copy:hover, .prompts .copy:focus-visible { border-color: #d1d5db; }
+      .prompts .copy .words { flex: 1; }
+      .prompts .copy .hint { flex: none; font-size: 12px; color: #9ca3af; padding-top: 1px; }
+      .prompts .copy:not(:hover):not(:focus-visible):not(.done) .hint { visibility: hidden; }
+      .prompts .copy.done .hint { color: #16a34a; visibility: visible; }
+      @media (hover: none) { .prompts .copy .hint { visibility: visible !important; } }`;
+
+/** Copy a prompt when it is tapped, and say so for a moment */
+const PROMPT_SCRIPT = `
+      document.querySelectorAll(".prompts .copy").forEach(function (button) {
+        var hint = button.querySelector(".hint");
+        var text = button.querySelector(".words").textContent;
+        function fallback() {
+          var area = document.createElement("textarea");
+          area.value = text; area.style.position = "fixed"; area.style.opacity = "0";
+          document.body.appendChild(area); area.select();
+          var ok = false;
+          try { ok = document.execCommand("copy"); } catch (e) {}
+          area.remove();
+          return ok;
+        }
+        function done(ok) {
+          hint.textContent = ok ? "Copied" : "Select to copy";
+          button.classList.add("done");
+          setTimeout(function () { hint.textContent = "Copy"; button.classList.remove("done"); }, 1600);
+        }
+        button.addEventListener("click", function () {
+          if (navigator.clipboard && navigator.clipboard.writeText) {
+            navigator.clipboard.writeText(text).then(function () { done(true); }, function () { done(fallback()); });
+          } else {
+            done(fallback());
+          }
+        });
+      });`;
+
 /**
  * The step between "Try it with a sample book" and connecting: the demo
  * reader as it would look, and what to ask it. Connecting happens only
@@ -317,10 +368,7 @@ function renderDemoPage(opts: { oauthState: string; clientName?: string; error?:
         .reader { width: min(100%, 250px); margin: 0 auto; }
       }
       ${READER_STYLES}
-      .prompts { list-style: none; margin: 0 0 16px; padding: 0; display: grid; gap: 8px; }
-      .prompts li {
-        background: #f3f4f6; border-radius: 10px; padding: 9px 12px; font-size: 14px; line-height: 1.4;
-      }
+      ${PROMPT_STYLES}
       .note { font-size: 12.5px; color: #6b7280; line-height: 1.5; margin: 0; }
       .back { display: block; text-align: center; margin-top: 12px; font-size: 13px; color: #4b5563; }
     </style>
@@ -337,7 +385,7 @@ function renderDemoPage(opts: { oauthState: string; clientName?: string; error?:
         <h1>Try it with a sample book</h1>
         <p class="subtitle">This demo reader has <em>${escapeHtml(book.title)}</em> open at the first page.
           Connect it to ${client}, then ask about the book in a chat. For example:</p>
-        <ul class="prompts">${DEMO_PROMPTS.map(p => `<li>${escapeHtml(p)}</li>`).join("")}</ul>
+        ${promptList()}
         <p class="note">The reader opens in a new tab, where you can watch it turn pages and show
           highlights while you chat. (If it doesn't open, ask ${client} for the demo reader's link.)
           To use your own reader later, <a href="${SETUP_URL}" target="_blank" rel="noopener">install the KOReader plugin</a>,
@@ -354,6 +402,7 @@ function renderDemoPage(opts: { oauthState: string; clientName?: string; error?:
     </main>
     <script>
       ${SUBMIT_ONCE_SCRIPT}
+      ${PROMPT_SCRIPT}
       // This window goes back to the app; the reader stays open in a tab of its own
       document.getElementById("connect-demo").addEventListener("submit", function () {
         try { window.open("/demo/${view}", "_blank"); } catch (e) { /* blocked: the app can give the link */ }
@@ -736,8 +785,8 @@ function renderDemoViewPage(view: string): string {
       .live::before { content: ""; width: 8px; height: 8px; border-radius: 50%; background: #16a34a; }
       .live.paused::before { background: #9ca3af; }
       .live button { width: auto; margin: 0 0 0 4px; padding: 2px 10px; font-size: 12.5px; }
-      .prompts { list-style: none; margin: 0 0 18px; padding: 0; display: grid; gap: 8px; }
-      .prompts li { background: #fff; border-radius: 10px; padding: 9px 12px; font-size: 14px; line-height: 1.4; box-shadow: 0 1px 3px rgba(0,0,0,0.06); }
+      ${PROMPT_STYLES}
+      .prompts { --prompt-bg: #fff; --prompt-shadow: 0 1px 3px rgba(0,0,0,0.06); margin-bottom: 18px; }
       .notes { display: grid; gap: 8px; margin: 0 0 18px; padding: 0; list-style: none; }
       .notes li { background: #fffbea; border: 1px solid #f3e3a6; border-radius: 10px; padding: 9px 12px; font-size: 13.5px; line-height: 1.45; white-space: pre-wrap; }
       .notes q { display: block; color: #6b7280; font-style: italic; margin-bottom: 4px; }
@@ -757,7 +806,7 @@ function renderDemoViewPage(view: string): string {
           assistant turns a page or saves a highlight, it shows up here, as it would on your own reader.
           Tap the sides of the page to turn it yourself, then ask about "this page".</p>
         <p><strong>Try asking:</strong></p>
-        <ul class="prompts">${DEMO_PROMPTS.map(p => `<li>${escapeHtml(p)}</li>`).join("")}</ul>
+        ${promptList()}
         <div id="notes-box" hidden>
           <p><strong>Highlights and notes on this page</strong></p>
           <ul class="notes" id="notes"></ul>
@@ -777,12 +826,14 @@ function renderDemoViewPage(view: string): string {
           <p><strong>The demo has ended.</strong> Next time you ask your AI app about your book, it asks you to sign in
             again (in Claude, it may show the connector as needing to reconnect). On the sign-in page, enter the code
             from your reader: <strong>MCP server &rsaquo; Connect an AI app</strong>.</p>
-          <p class="small">No sign-in prompt? Disconnect and reconnect the connector in your AI app instead.</p>
+          <p class="small">No sign-in prompt? Disconnect and reconnect the connector in your AI app instead.
+            Haven't set up your reader yet? Follow the <a href="${SETUP_URL}" target="_blank" rel="noopener">setup guide</a>.</p>
         </div>
         <p class="small">The demo is forgotten after a day without use.</p>
       </div>
     </div>
     <script>
+      ${PROMPT_SCRIPT}
       (function () {
         var stateUrl = "/demo/${view}/state";
         var text = document.getElementById("reader-text");
