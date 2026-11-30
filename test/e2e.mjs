@@ -347,6 +347,12 @@ async function main() {
   assert.equal(marked?.text, "Down, down, down");
   assert.equal(marked?.note, "Falling for a long time");
   ok("demo page shows highlights and notes");
+  res = await fetch(`${BASE}/demo/${demo.view}/turn`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ by: 1 }) });
+  view = await res.json();
+  assert.equal(view.page, found.page + 1);
+  result = JSON.parse((await demo.tool("get_reading_context")).text);
+  assert.equal(result.current_page.number, found.page + 1);
+  ok("turning the page on the demo page moves the reader the app sees");
   res = await fetch(`${BASE}/demo/not-a-view/state`);
   assert.equal(res.status, 404);
   ok("demo page needs a valid ID");

@@ -36,7 +36,10 @@ export const SETUP_URL = "https://laughedelic.github.io/mcp.koplugin/setup.html"
 export function demoNote(viewUrl?: string): string {
   return "This is the KOReader MCP demo: a sample book on a pretend e-reader, "
     + "not the user's own reader. "
-    + (viewUrl ? `The user can watch this demo reader turn pages and show highlights at ${viewUrl} . ` : "")
+    + (viewUrl ? `The demo reader has a page of its own, where the user can watch it turn pages and show `
+      + `highlights, and turn pages themselves: ${viewUrl} . If you can show the user a web page `
+      + `(such as in a built-in browser panel), open this link there so they can watch it next to the chat; `
+      + `otherwise share the link. ` : "")
     + "To use their own e-reader, the user installs the KOReader MCP plugin in KOReader "
     + `(${SETUP_URL}), then disconnects and reconnects this connector `
     + "and enters the pairing code from the reader.";
@@ -67,9 +70,11 @@ const MAX_ANNOTATIONS = 50;
 const MAX_NOTE_CHARS = 4000;
 const NOTE_FORMATS = ["plain", "markdown", "html"];
 
-const INSTRUCTIONS = "Access to the book the user is reading in KOReader on their e-reader. "
-  + "Start with get_reading_context to see the current book, page and selection. "
-  + demoNote();
+function instructions(): string {
+  return "Access to the book the user is reading in KOReader on their e-reader. "
+    + "Start with get_reading_context to see the current book, page and selection. "
+    + demoNote(viewUrl);
+}
 
 interface Page {
   number: number;
@@ -437,7 +442,7 @@ function dispatch(method: string, params: Record<string, unknown>): RpcResult {
           protocolVersion: version,
           capabilities: { tools: {}, resources: {}, prompts: {} },
           serverInfo: { name: "koreader-mcp", title: "KOReader (demo reader)", version: "demo" },
-          instructions: INSTRUCTIONS,
+          instructions: instructions(),
         },
       };
     }
@@ -575,6 +580,7 @@ function viewState(current: DemoState) {
  * DemoReader Durable Object: one per demo sign-in, named by its view ID.
  *   POST /mcp    an MCP request from the signed-in app (X-Demo-View-Url: the demo page)
  *   GET  /state  what the demo page shows
+ *   POST /turn   { by: 1 | -1 }: a page turned on the demo page
  */
 export class DemoReader implements DurableObject {
   private ctx: DurableObjectState;
@@ -596,6 +602,22 @@ export class DemoReader implements DurableObject {
     const path = new URL(request.url).pathname;
     const current = await this.load();
     if (path === "/state" && request.method === "GET") {
+      return new Response(JSON.stringify(viewState(current)), {
+        headers: { "Content-Type": "application/json", "Cache-Control": "no-store" },
+      });
+    }
+    // A page turned on the demo page, like a tap on the reader
+    if (path === "/turn" && request.method === "POST") {
+      let body: { by?: unknown } = {};
+      try { body = await request.json(); } catch { /* treated as no turn */ }
+      const by = body.by === 1 || body.by === -1 ? body.by : 0;
+      const page = Math.min(PAGES.length, Math.max(1, current.currentPage + by));
+      if (page !== current.currentPage) {
+        current.currentPage = page;
+        current.version++;
+        await this.ctx.storage.put("state", current);
+        await this.ctx.storage.setAlarm(Date.now() + DEMO_IDLE_MS);
+      }
       return new Response(JSON.stringify(viewState(current)), {
         headers: { "Content-Type": "application/json", "Cache-Control": "no-store" },
       });
