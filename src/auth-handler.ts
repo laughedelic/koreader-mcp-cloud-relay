@@ -245,18 +245,38 @@ const READER_STYLES = `
         color: #8d8d86; font-size: 11px; font-weight: 600; letter-spacing: 0.14em;
       }
       .text mark { background: conic-gradient(rgba(28,28,28,0.45) 25%, transparent 0) 0 0 / 0.9cqw 0.9cqw; color: inherit; }
+      .turn {
+        position: absolute; top: 0; bottom: 0; width: auto; margin: 0; padding: 0; border: 0; border-radius: 0;
+        background: transparent; color: #1c1c1c; cursor: pointer; display: flex; align-items: center;
+        -webkit-tap-highlight-color: transparent;
+      }
+      .turn.prev { left: 0; width: 20%; justify-content: flex-start; }
+      .turn.next { right: 0; width: 20%; justify-content: flex-end; }
+      .turn span {
+        font-size: 9cqw; line-height: 1; width: 7cqw; text-align: center; opacity: 0; transition: opacity 0.15s;
+      }
+      .turn:hover span, .turn:focus-visible span { opacity: 0.55; }
+      .turn:focus-visible { outline: none; }
+      .turn:disabled { cursor: default; }
+      .turn:disabled span { opacity: 0 !important; }
+      @media (hover: none) { .turn span { opacity: 0.25; } }
       .text mark.has-note::after { content: "\\270E"; font-size: 0.9em; margin-left: 0.2em; }
 `;
 
 /** An e-reader showing a page; `text` is HTML (escaped by the caller) */
-function readerMarkup(opts: { head: string; text: string; status: string; progress: number; id?: string }): string {
-  return `<div class="reader" aria-hidden="true">
+function readerMarkup(opts: { head: string; text: string; status: string; progress: number; id?: string; turns?: boolean }): string {
+  // With `turns`, taps on the left side go back and on the right side forward
+  const turns = opts.turns
+    ? `<button type="button" class="turn prev" data-by="-1" aria-label="Previous page"><span>&lsaquo;</span></button>
+          <button type="button" class="turn next" data-by="1" aria-label="Next page"><span>&rsaquo;</span></button>`
+    : "";
+  return `<div class="reader"${opts.turns ? "" : ` aria-hidden="true"`}>
         <div class="screen"><div class="page" style="--progress: ${Math.max(1, Math.round(opts.progress))}%">
           <div class="head">${escapeHtml(opts.head)}</div>
           <span class="mcp">MCP <svg viewBox="0 0 22 16"><path d="M6 15.5a5 5 0 0 1-.8-9.9A6.5 6.5 0 0 1 17.6 7 4.3 4.3 0 0 1 17 15.5z"/></svg></span>
           <div class="text" lang="en"${opts.id ? ` id="${opts.id}-text"` : ""}>${opts.text}</div>
           <div class="status"${opts.id ? ` id="${opts.id}-status"` : ""}>${escapeHtml(opts.status)}</div>
-        </div></div>
+        </div>${turns}</div>
         <span class="brand">KOReader</span>
       </div>`;
 }
@@ -725,12 +745,13 @@ function renderDemoViewPage(view: string): string {
   </head>
   <body>
     <div class="layout">
-      ${readerMarkup({ id: "reader", head: book.title, text: "", status: "", progress: 0 })}
+      ${readerMarkup({ id: "reader", head: book.title, text: "", status: "", progress: 0, turns: true })}
       <div class="side">
         <h1>The demo reader</h1>
         <div class="live" id="live">Live</div>
         <p>This is the e-reader your AI app is connected to. Keep this tab open next to your chat: when the
-          assistant turns a page or saves a highlight, it shows up here, as it would on your own reader.</p>
+          assistant turns a page or saves a highlight, it shows up here, as it would on your own reader.
+          Tap the sides of the page to turn it yourself, then ask about "this page".</p>
         <p><strong>Try asking:</strong></p>
         <ul class="prompts">${DEMO_PROMPTS.map(p => `<li>${escapeHtml(p)}</li>`).join("")}</ul>
         <div id="notes-box" hidden>
@@ -789,7 +810,29 @@ function renderDemoViewPage(view: string): string {
           if (mark) text.scrollTop = Math.max(0, mark.offsetTop - text.offsetTop - text.clientHeight / 3);
           else if (s.page !== shownPage) text.scrollTop = 0;
           shownPage = s.page;
+          prev.disabled = s.page <= 1;
+          next.disabled = s.page >= s.totalPages;
         }
+        var prev = document.querySelector(".turn.prev");
+        var next = document.querySelector(".turn.next");
+        function turn(by) {
+          idleSince = Date.now();
+          setLive(true);
+          fetch("/demo/${view}/turn", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ by: by }) })
+            .then(function (r) { if (!r.ok) throw new Error(r.status); return r.json(); })
+            .then(function (s) { version = s.version; render(s); })
+            .catch(function () {});
+        }
+        [prev, next].forEach(function (button) {
+          button.addEventListener("click", function () { turn(Number(button.getAttribute("data-by"))); });
+          // The sides cover the edge of the text: let it scroll from there too
+          button.addEventListener("wheel", function (event) { text.scrollTop += event.deltaY; }, { passive: true });
+        });
+        document.addEventListener("keydown", function (event) {
+          if (event.target.closest && event.target.closest("input, textarea")) return;
+          if (event.key === "ArrowLeft" || event.key === "PageUp") turn(-1);
+          if (event.key === "ArrowRight" || event.key === "PageDown" || event.key === " ") { event.preventDefault(); turn(1); }
+        });
         function setLive(on) {
           live.className = on ? "live" : "live paused";
           live.textContent = on ? "Live" : "Paused";
@@ -829,6 +872,17 @@ app.get("/demo/:view", (c) => {
   const view = c.req.param("view");
   if (!demoEnabled(c.env) || !DEMO_VIEW_ID_PATTERN.test(view)) return c.text("Not Found", 404);
   return c.html(renderDemoViewPage(view));
+});
+app.post("/demo/:view/turn", async (c) => {
+  const view = c.req.param("view");
+  if (!demoEnabled(c.env) || !DEMO_VIEW_ID_PATTERN.test(view)) return c.json({ error: "Not Found" }, 404);
+  const stub = c.env.DEMO_READERS.get(c.env.DEMO_READERS.idFromName(view));
+  const res = await stub.fetch(new Request("http://internal/turn", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: await c.req.text(),
+  }));
+  return new Response(await res.text(), { status: res.status, headers: { "Content-Type": "application/json", "Cache-Control": "no-store" } });
 });
 app.get("/demo/:view/state", async (c) => {
   const view = c.req.param("view");
