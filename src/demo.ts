@@ -73,6 +73,7 @@ const NOTE_FORMATS = ["plain", "markdown", "html"];
 function instructions(): string {
   return "Access to the book the user is reading in KOReader on their e-reader. "
     + "Start with get_reading_context to see the current book, page and selection. "
+    + "When the user asks about \"this page\", \"this passage\", \"what I selected\", \"my book\", or a quote, word or character without saying where it is from, they most likely mean what is open in KOReader: check get_reading_context before answering. "
     + demoNote(viewUrl);
 }
 
@@ -119,6 +120,8 @@ interface DemoState {
   currentPage: number;
   annotations: Annotation[];
   version: number;
+  /** "Switch to my own reader" was chosen: the app is asked to sign in again */
+  ended?: boolean;
 }
 
 // The state of the request being handled; set right before the synchronous dispatch
@@ -566,6 +569,7 @@ function viewState(current: DemoState) {
   const chapter = data.book.chapters[page.chapter].title;
   return {
     version: current.version,
+    ended: current.ended === true,
     title: data.book.title,
     chapter: chapter.replace(/^CHAPTER [IVXLC]+\.\s*/, ""),
     page: page.number,
@@ -581,6 +585,7 @@ function viewState(current: DemoState) {
  *   POST /mcp    an MCP request from the signed-in app (X-Demo-View-Url: the demo page)
  *   GET  /state  what the demo page shows
  *   POST /turn   { by: 1 | -1 }: a page turned on the demo page
+ *   POST /end    "Switch to my own reader": the app's next request is told to sign in again
  */
 export class DemoReader implements DurableObject {
   private ctx: DurableObjectState;
@@ -620,6 +625,32 @@ export class DemoReader implements DurableObject {
       }
       return new Response(JSON.stringify(viewState(current)), {
         headers: { "Content-Type": "application/json", "Cache-Control": "no-store" },
+      });
+    }
+    // "Switch to my own reader": from now on the app's sign-in counts as expired
+    if (path === "/end" && request.method === "POST") {
+      if (!current.ended) {
+        current.ended = true;
+        current.version++;
+        await this.ctx.storage.put("state", current);
+        await this.ctx.storage.setAlarm(Date.now() + DEMO_IDLE_MS);
+      }
+      return new Response(JSON.stringify(viewState(current)), {
+        headers: { "Content-Type": "application/json", "Cache-Control": "no-store" },
+      });
+    }
+    if (path === "/mcp" && current.ended) {
+      // Same shape as the relay's own expired-token answer, so the app offers to sign in again
+      const viewUrl = request.headers.get("X-Demo-View-Url") || "";
+      const origin = viewUrl ? new URL(viewUrl).origin : "";
+      const description = "The demo has ended. Sign in again with the pairing code from your reader.";
+      return new Response(JSON.stringify({ jsonrpc: "2.0", error: { code: -32000, message: description }, id: null }), {
+        status: 401,
+        headers: {
+          "Content-Type": "application/json",
+          "WWW-Authenticate": `Bearer realm="mcp", error="invalid_token", error_description="${description}", `
+            + `resource_metadata="${origin}/mcp/.well-known/oauth-protected-resource"`,
+        },
       });
     }
     if (path === "/mcp") {

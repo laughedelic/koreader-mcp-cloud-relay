@@ -257,7 +257,8 @@ const READER_STYLES = `
       }
       .turn:hover span, .turn:focus-visible span { opacity: 0.55; }
       .turn:focus-visible { outline: none; }
-      .turn:disabled { cursor: default; }
+      /* button:disabled in the base styles would paint the disabled side grey */
+      .turn:disabled { cursor: default; background: transparent; }
       .turn:disabled span { opacity: 0 !important; }
       @media (hover: none) { .turn span { opacity: 0.25; } }
       .text mark.has-note::after { content: "\\270E"; font-size: 0.9em; margin-left: 0.2em; }
@@ -283,11 +284,62 @@ function readerMarkup(opts: { head: string; text: string; status: string; progre
 
 /** Things to ask the demo reader, shown before connecting to it */
 const DEMO_PROMPTS = [
-  "What am I reading? Explain this page in a few sentences.",
+  "What am I reading in KOReader? Explain this page in a few sentences.",
   "Find where Alice cries a pool of tears and take me there.",
   "Highlight Alice's line about a book without pictures and add a note on why it matters.",
   "Quiz me on the first chapter.",
 ];
+
+/** The prompts as buttons that copy themselves, to paste into a chat */
+function promptList(): string {
+  return `<ul class="prompts">${DEMO_PROMPTS.map(p =>
+    `<li><button type="button" class="copy" title="Copy">` +
+    `<span class="words">${escapeHtml(p)}</span><span class="hint">Copy</span></button></li>`).join("")}</ul>`;
+}
+
+/** Looks of promptList(); the page sets the card colour with --prompt-bg */
+const PROMPT_STYLES = `
+      .prompts { list-style: none; margin: 0 0 16px; padding: 0; display: grid; gap: 8px; }
+      .prompts .copy {
+        display: flex; align-items: flex-start; gap: 10px; width: 100%; margin: 0; padding: 9px 12px;
+        background: var(--prompt-bg, #f3f4f6); color: inherit; border: 1px solid transparent; border-radius: 10px;
+        font: inherit; font-size: 14px; font-weight: 400; line-height: 1.4; text-align: left; cursor: copy;
+        box-shadow: var(--prompt-shadow, none);
+      }
+      .prompts .copy:hover, .prompts .copy:focus-visible { border-color: #d1d5db; }
+      .prompts .copy .words { flex: 1; }
+      .prompts .copy .hint { flex: none; font-size: 12px; color: #9ca3af; padding-top: 1px; }
+      .prompts .copy:not(:hover):not(:focus-visible):not(.done) .hint { visibility: hidden; }
+      .prompts .copy.done .hint { color: #16a34a; visibility: visible; }
+      @media (hover: none) { .prompts .copy .hint { visibility: visible !important; } }`;
+
+/** Copy a prompt when it is tapped, and say so for a moment */
+const PROMPT_SCRIPT = `
+      document.querySelectorAll(".prompts .copy").forEach(function (button) {
+        var hint = button.querySelector(".hint");
+        var text = button.querySelector(".words").textContent;
+        function fallback() {
+          var area = document.createElement("textarea");
+          area.value = text; area.style.position = "fixed"; area.style.opacity = "0";
+          document.body.appendChild(area); area.select();
+          var ok = false;
+          try { ok = document.execCommand("copy"); } catch (e) {}
+          area.remove();
+          return ok;
+        }
+        function done(ok) {
+          hint.textContent = ok ? "Copied" : "Select to copy";
+          button.classList.add("done");
+          setTimeout(function () { hint.textContent = "Copy"; button.classList.remove("done"); }, 1600);
+        }
+        button.addEventListener("click", function () {
+          if (navigator.clipboard && navigator.clipboard.writeText) {
+            navigator.clipboard.writeText(text).then(function () { done(true); }, function () { done(fallback()); });
+          } else {
+            done(fallback());
+          }
+        });
+      });`;
 
 /**
  * The step between "Try it with a sample book" and connecting: the demo
@@ -316,10 +368,7 @@ function renderDemoPage(opts: { oauthState: string; clientName?: string; error?:
         .reader { width: min(100%, 250px); margin: 0 auto; }
       }
       ${READER_STYLES}
-      .prompts { list-style: none; margin: 0 0 16px; padding: 0; display: grid; gap: 8px; }
-      .prompts li {
-        background: #f3f4f6; border-radius: 10px; padding: 9px 12px; font-size: 14px; line-height: 1.4;
-      }
+      ${PROMPT_STYLES}
       .note { font-size: 12.5px; color: #6b7280; line-height: 1.5; margin: 0; }
       .back { display: block; text-align: center; margin-top: 12px; font-size: 13px; color: #4b5563; }
     </style>
@@ -336,7 +385,7 @@ function renderDemoPage(opts: { oauthState: string; clientName?: string; error?:
         <h1>Try it with a sample book</h1>
         <p class="subtitle">This demo reader has <em>${escapeHtml(book.title)}</em> open at the first page.
           Connect it to ${client}, then ask about the book in a chat. For example:</p>
-        <ul class="prompts">${DEMO_PROMPTS.map(p => `<li>${escapeHtml(p)}</li>`).join("")}</ul>
+        ${promptList()}
         <p class="note">The reader opens in a new tab, where you can watch it turn pages and show
           highlights while you chat. (If it doesn't open, ask ${client} for the demo reader's link.)
           To use your own reader later, <a href="${SETUP_URL}" target="_blank" rel="noopener">install the KOReader plugin</a>,
@@ -353,6 +402,7 @@ function renderDemoPage(opts: { oauthState: string; clientName?: string; error?:
     </main>
     <script>
       ${SUBMIT_ONCE_SCRIPT}
+      ${PROMPT_SCRIPT}
       // This window goes back to the app; the reader stays open in a tab of its own
       document.getElementById("connect-demo").addEventListener("submit", function () {
         try { window.open("/demo/${view}", "_blank"); } catch (e) { /* blocked: the app can give the link */ }
@@ -735,12 +785,15 @@ function renderDemoViewPage(view: string): string {
       .live::before { content: ""; width: 8px; height: 8px; border-radius: 50%; background: #16a34a; }
       .live.paused::before { background: #9ca3af; }
       .live button { width: auto; margin: 0 0 0 4px; padding: 2px 10px; font-size: 12.5px; }
-      .prompts { list-style: none; margin: 0 0 18px; padding: 0; display: grid; gap: 8px; }
-      .prompts li { background: #fff; border-radius: 10px; padding: 9px 12px; font-size: 14px; line-height: 1.4; box-shadow: 0 1px 3px rgba(0,0,0,0.06); }
+      ${PROMPT_STYLES}
+      .prompts { --prompt-bg: #fff; --prompt-shadow: 0 1px 3px rgba(0,0,0,0.06); margin-bottom: 18px; }
       .notes { display: grid; gap: 8px; margin: 0 0 18px; padding: 0; list-style: none; }
       .notes li { background: #fffbea; border: 1px solid #f3e3a6; border-radius: 10px; padding: 9px 12px; font-size: 13.5px; line-height: 1.45; white-space: pre-wrap; }
       .notes q { display: block; color: #6b7280; font-style: italic; margin-bottom: 4px; }
       .small { font-size: 12.5px !important; color: #6b7280 !important; }
+      .switch, .ended { border-top: 1px solid #e5e7eb; padding-top: 14px; margin-top: 4px; }
+      .switch button, .ended button { margin-top: 8px; }
+      .ended { background: #f0fdf4; border: 1px solid #bbf7d0; border-radius: 10px; padding: 12px 14px; margin-bottom: 12px; }
     </style>
   </head>
   <body>
@@ -753,17 +806,34 @@ function renderDemoViewPage(view: string): string {
           assistant turns a page or saves a highlight, it shows up here, as it would on your own reader.
           Tap the sides of the page to turn it yourself, then ask about "this page".</p>
         <p><strong>Try asking:</strong></p>
-        <ul class="prompts">${DEMO_PROMPTS.map(p => `<li>${escapeHtml(p)}</li>`).join("")}</ul>
+        ${promptList()}
         <div id="notes-box" hidden>
           <p><strong>Highlights and notes on this page</strong></p>
           <ul class="notes" id="notes"></ul>
         </div>
-        <p class="small">Want this with your own books? <a href="${SETUP_URL}" target="_blank" rel="noopener">Install the KOReader plugin</a>,
-          then disconnect and reconnect the connector in your AI app and enter the code from your reader.
-          The demo is forgotten after a day without use.</p>
+        <div class="switch" id="switch">
+          <p><strong>Ready for your own books?</strong> <a href="${SETUP_URL}" target="_blank" rel="noopener">Install the KOReader plugin</a>
+            and turn on its MCP server. Then switch this connector over to your reader:</p>
+          <button type="button" class="secondary" id="switch-start">Switch to my own reader</button>
+          <div id="switch-confirm" hidden>
+            <p class="small">This ends the demo. The next time your AI app talks to KOReader, it asks you to sign in again:
+              enter the code from your reader (<strong>MCP server &rsaquo; Connect an AI app</strong>).</p>
+            <button type="button" id="switch-yes">End the demo</button>
+            <button type="button" class="secondary" id="switch-no">Keep trying the demo</button>
+          </div>
+        </div>
+        <div class="ended" id="ended" hidden>
+          <p><strong>The demo has ended.</strong> Next time you ask your AI app about your book, it asks you to sign in
+            again (in Claude, it may show the connector as needing to reconnect). On the sign-in page, enter the code
+            from your reader: <strong>MCP server &rsaquo; Connect an AI app</strong>.</p>
+          <p class="small">No sign-in prompt? Disconnect and reconnect the connector in your AI app instead.
+            Haven't set up your reader yet? Follow the <a href="${SETUP_URL}" target="_blank" rel="noopener">setup guide</a>.</p>
+        </div>
+        <p class="small">The demo is forgotten after a day without use.</p>
       </div>
     </div>
     <script>
+      ${PROMPT_SCRIPT}
       (function () {
         var stateUrl = "/demo/${view}/state";
         var text = document.getElementById("reader-text");
@@ -810,12 +880,39 @@ function renderDemoViewPage(view: string): string {
           if (mark) text.scrollTop = Math.max(0, mark.offsetTop - text.offsetTop - text.clientHeight / 3);
           else if (s.page !== shownPage) text.scrollTop = 0;
           shownPage = s.page;
-          prev.disabled = s.page <= 1;
-          next.disabled = s.page >= s.totalPages;
+          prev.disabled = s.page <= 1 || s.ended;
+          next.disabled = s.page >= s.totalPages || s.ended;
+          if (s.ended) showEnded();
         }
+        var ended = false;
+        function showEnded() {
+          ended = true;
+          clearTimeout(timer);
+          document.getElementById("switch").hidden = true;
+          document.getElementById("ended").hidden = false;
+          live.className = "live paused";
+          live.textContent = "Demo ended";
+        }
+        document.getElementById("switch-start").onclick = function () {
+          this.hidden = true;
+          document.getElementById("switch-confirm").hidden = false;
+        };
+        document.getElementById("switch-no").onclick = function () {
+          document.getElementById("switch-confirm").hidden = true;
+          document.getElementById("switch-start").hidden = false;
+        };
+        document.getElementById("switch-yes").onclick = function () {
+          var button = this;
+          button.disabled = true;
+          fetch("/demo/${view}/end", { method: "POST" })
+            .then(function (r) { if (!r.ok) throw new Error(r.status); return r.json(); })
+            .then(function (s) { version = s.version; render(s); })
+            .catch(function () { button.disabled = false; });
+        };
         var prev = document.querySelector(".turn.prev");
         var next = document.querySelector(".turn.next");
         function turn(by) {
+          if (ended) return;
           idleSince = Date.now();
           setLive(true);
           fetch("/demo/${view}/turn", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ by: by }) })
@@ -845,7 +942,7 @@ function renderDemoViewPage(view: string): string {
         }
         function poll() {
           clearTimeout(timer);
-          if (document.hidden) return;
+          if (document.hidden || ended) return;
           if (Date.now() - idleSince > IDLE_MS) { setLive(false); return; }
           fetch(stateUrl, { cache: "no-store" })
             .then(function (r) { if (!r.ok) throw new Error(r.status); return r.json(); })
@@ -856,7 +953,7 @@ function renderDemoViewPage(view: string): string {
             .then(function () { timer = setTimeout(poll, POLL_MS); });
         }
         document.addEventListener("visibilitychange", function () {
-          if (!document.hidden) { idleSince = Date.now(); setLive(true); poll(); }
+          if (!document.hidden && !ended) { idleSince = Date.now(); setLive(true); poll(); }
         });
         poll();
       })();
@@ -872,6 +969,13 @@ app.get("/demo/:view", (c) => {
   const view = c.req.param("view");
   if (!demoEnabled(c.env) || !DEMO_VIEW_ID_PATTERN.test(view)) return c.text("Not Found", 404);
   return c.html(renderDemoViewPage(view));
+});
+app.post("/demo/:view/end", async (c) => {
+  const view = c.req.param("view");
+  if (!demoEnabled(c.env) || !DEMO_VIEW_ID_PATTERN.test(view)) return c.json({ error: "Not Found" }, 404);
+  const stub = c.env.DEMO_READERS.get(c.env.DEMO_READERS.idFromName(view));
+  const res = await stub.fetch(new Request("http://internal/end", { method: "POST" }));
+  return new Response(await res.text(), { status: res.status, headers: { "Content-Type": "application/json", "Cache-Control": "no-store" } });
 });
 app.post("/demo/:view/turn", async (c) => {
   const view = c.req.param("view");

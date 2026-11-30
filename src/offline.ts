@@ -40,6 +40,7 @@ const RESOURCE_NOT_FOUND = -32002;
 
 const DEFAULT_INSTRUCTIONS = "Access to the book the user is reading in KOReader on their e-reader. "
   + "Start with get_reading_context to see the current book, page and selection. "
+  + "When the user asks about \"this page\", \"this passage\", \"what I selected\", \"my book\", or a quote, word or character without saying where it is from, they most likely mean what is open in KOReader: check get_reading_context before answering. "
   + "If the reader is offline, answers come from a saved copy when there is one, and say so.";
 
 // Tools that can be answered from a saved copy; every other tool needs the reader

@@ -353,6 +353,16 @@ async function main() {
   result = JSON.parse((await demo.tool("get_reading_context")).text);
   assert.equal(result.current_page.number, found.page + 1);
   ok("turning the page on the demo page moves the reader the app sees");
+  res = await fetch(`${BASE}/demo/${demo.view}/end`, { method: "POST" });
+  assert.equal((await res.json()).ended, true);
+  const afterEnd = await fetch(`${BASE}/mcp`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json", Authorization: `Bearer ${demo.accessToken}`, "MCP-Protocol-Version": "2025-11-25" },
+    body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/list" }),
+  });
+  assert.equal(afterEnd.status, 401);
+  assert.match(afterEnd.headers.get("WWW-Authenticate") || "", /invalid_token.*resource_metadata="http/);
+  ok("ending the demo asks the app to sign in again");
   res = await fetch(`${BASE}/demo/not-a-view/state`);
   assert.equal(res.status, 404);
   ok("demo page needs a valid ID");
