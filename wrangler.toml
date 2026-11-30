@@ -22,6 +22,9 @@ SNAPSHOT_MAX_RETENTION_DAYS = "30"
 # The demo reader: a sample book anyone can try from the sign-in page before
 # installing the plugin. "off" hides it and cuts off apps signed in to it.
 DEMO_READER = "on"
+# Domain verification for the ChatGPT plugin directory: the token the
+# OpenAI Platform shows when connecting the MCP server. It isn't secret.
+OPENAI_APPS_CHALLENGE = ""
 
 # Durable Objects binding
 [[durable_objects.bindings]]
