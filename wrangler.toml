@@ -24,7 +24,7 @@ SNAPSHOT_MAX_RETENTION_DAYS = "30"
 DEMO_READER = "on"
 # Domain verification for the ChatGPT plugin directory: the token the
 # OpenAI Platform shows when connecting the MCP server. It isn't secret.
-OPENAI_APPS_CHALLENGE = ""
+OPENAI_APPS_CHALLENGE = "YB5dIfyebwBvwOHKJBnMmajGbYmD5EDhpjAFz6aa65Y"
 
 # Durable Objects binding
 [[durable_objects.bindings]]
