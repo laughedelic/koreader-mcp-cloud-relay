@@ -9,7 +9,7 @@
 import type { AuthRequest, OAuthHelpers } from "@cloudflare/workers-oauth-provider";
 import { Hono } from "hono";
 import type { Env } from "./types";
-import { DEMO_DEVICE_ID, SETUP_URL, demoEnabled, demoOpening } from "./demo";
+import { DEMO_DEVICE_ID, DEMO_VIEW_ID_PATTERN, SETUP_URL, demoEnabled, demoOpening } from "./demo";
 import { ICON_PNG_BASE64 } from "./icon";
 import { generateAppKey, publicJwk, upgradedKeyId, type AppKey } from "./memory-crypto";
 
@@ -213,37 +213,8 @@ ${BASE_STYLES}
 </html>`;
 }
 
-/** Things to ask the demo reader, shown before connecting to it */
-const DEMO_PROMPTS = [
-  "What am I reading? Explain this page in a few sentences.",
-  "Find where Alice cries a pool of tears and take me there.",
-  "Highlight Alice's line about a book without pictures and add a note on why it matters.",
-  "Quiz me on the first chapter.",
-];
-
-/**
- * The step between "Try it with a sample book" and connecting: the demo
- * reader as it would look, and what to ask it. Connecting happens only
- * from here, so the page doesn't vanish into the app before it is read.
- */
-function renderDemoPage(opts: { oauthState: string; clientName?: string; error?: string }): string {
-  const client = opts.clientName ? escapeHtml(opts.clientName.slice(0, 80)) : "your AI app";
-  const book = demoOpening();
-  const chapterName = book.chapter.replace(/^CHAPTER [IVXLC]+\.\s*/, "");
-  return `<!DOCTYPE html>
-<html lang="en">
-  <head>
-    <meta charset="UTF-8">
-    <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>Try KOReader with a sample book</title>
-    <link rel="icon" href="/favicon.png" type="image/png">
-    <style>
-      ${BASE_STYLES}
-      .card { max-width: 820px; display: grid; grid-template-columns: minmax(0, 5fr) minmax(0, 6fr); gap: 32px; align-items: center; }
-      @media (max-width: 680px) {
-        .card { grid-template-columns: 1fr; gap: 22px; padding: 22px; }
-        .reader { width: min(100%, 250px); margin: 0 auto; }
-      }
+/** The e-reader, drawn like the one on the plugin's website */
+const READER_STYLES = `
       /* The e-reader, drawn like the one on the plugin's website */
       .reader {
         position: relative; padding: 4.5% 4.5% 10%; border-radius: 22px; background: #2b2b29;
@@ -268,11 +239,63 @@ function renderDemoPage(opts: { oauthState: string; clientName?: string; error?:
       .text p { margin: 0; }
       .text p + p { text-indent: 1.3em; }
       .status { padding: 1.6cqw 0 2cqw; text-align: center; }
-      .status::before { content: ""; display: block; height: 0.5cqw; margin-bottom: 1.2cqw; background: linear-gradient(to right, #1c1c1c 2%, #b9b9b1 0); }
+      .status::before { content: ""; display: block; height: 0.5cqw; margin-bottom: 1.2cqw; background: linear-gradient(to right, #1c1c1c var(--progress, 2%), #b9b9b1 0); }
       .brand {
         position: absolute; inset: auto 0 0; height: 10%; display: grid; place-items: center;
         color: #8d8d86; font-size: 11px; font-weight: 600; letter-spacing: 0.14em;
       }
+      .text mark { background: conic-gradient(rgba(28,28,28,0.45) 25%, transparent 0) 0 0 / 0.9cqw 0.9cqw; color: inherit; }
+      .text mark.has-note::after { content: "\\270E"; font-size: 0.9em; margin-left: 0.2em; }
+`;
+
+/** An e-reader showing a page; `text` is HTML (escaped by the caller) */
+function readerMarkup(opts: { head: string; text: string; status: string; progress: number; id?: string }): string {
+  return `<div class="reader" aria-hidden="true">
+        <div class="screen"><div class="page" style="--progress: ${Math.max(1, Math.round(opts.progress))}%">
+          <div class="head">${escapeHtml(opts.head)}</div>
+          <span class="mcp">MCP <svg viewBox="0 0 22 16"><path d="M6 15.5a5 5 0 0 1-.8-9.9A6.5 6.5 0 0 1 17.6 7 4.3 4.3 0 0 1 17 15.5z"/></svg></span>
+          <div class="text" lang="en"${opts.id ? ` id="${opts.id}-text"` : ""}>${opts.text}</div>
+          <div class="status"${opts.id ? ` id="${opts.id}-status"` : ""}>${escapeHtml(opts.status)}</div>
+        </div></div>
+        <span class="brand">KOReader</span>
+      </div>`;
+}
+
+/** Things to ask the demo reader, shown before connecting to it */
+const DEMO_PROMPTS = [
+  "What am I reading? Explain this page in a few sentences.",
+  "Find where Alice cries a pool of tears and take me there.",
+  "Highlight Alice's line about a book without pictures and add a note on why it matters.",
+  "Quiz me on the first chapter.",
+];
+
+/**
+ * The step between "Try it with a sample book" and connecting: the demo
+ * reader as it would look, and what to ask it. Connecting happens only
+ * from here, so the page doesn't vanish into the app before it is read.
+ */
+function renderDemoPage(opts: { oauthState: string; clientName?: string; error?: string; view?: string }): string {
+  const client = opts.clientName ? escapeHtml(opts.clientName.slice(0, 80)) : "your AI app";
+  // The demo page's ID, made now so the button can open it in a new tab
+  // while this window goes back to the app
+  const view = opts.view && DEMO_VIEW_ID_PATTERN.test(opts.view) ? opts.view : crypto.randomUUID();
+  const book = demoOpening();
+  const chapterName = book.chapter.replace(/^CHAPTER [IVXLC]+\.\s*/, "");
+  return `<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Try KOReader with a sample book</title>
+    <link rel="icon" href="/favicon.png" type="image/png">
+    <style>
+      ${BASE_STYLES}
+      .card { max-width: 820px; display: grid; grid-template-columns: minmax(0, 5fr) minmax(0, 6fr); gap: 32px; align-items: center; }
+      @media (max-width: 680px) {
+        .card { grid-template-columns: 1fr; gap: 22px; padding: 22px; }
+        .reader { width: min(100%, 250px); margin: 0 auto; }
+      }
+      ${READER_STYLES}
       .prompts { list-style: none; margin: 0 0 16px; padding: 0; display: grid; gap: 8px; }
       .prompts li {
         background: #f3f4f6; border-radius: 10px; padding: 9px 12px; font-size: 14px; line-height: 1.4;
@@ -283,34 +306,38 @@ function renderDemoPage(opts: { oauthState: string; clientName?: string; error?:
   </head>
   <body>
     <main class="card">
-      <div class="reader" aria-hidden="true">
-        <div class="screen"><div class="page">
-          <div class="head">${escapeHtml(book.title)}</div>
-          <span class="mcp">MCP <svg viewBox="0 0 22 16"><path d="M6 15.5a5 5 0 0 1-.8-9.9A6.5 6.5 0 0 1 17.6 7 4.3 4.3 0 0 1 17 15.5z"/></svg></span>
-          <p class="chapter">${escapeHtml(book.chapter)}</p>
-          <div class="text" lang="en">${book.paragraphs.map(p => `<p>${escapeHtml(p)}</p>`).join("")}</div>
-          <div class="status">${escapeHtml(chapterName)} &nbsp; 1 / ${book.totalPages}</div>
-        </div></div>
-        <span class="brand">KOReader</span>
-      </div>
+      ${readerMarkup({
+        head: book.title,
+        text: `<p class="chapter">${escapeHtml(book.chapter)}</p>` + book.paragraphs.map(p => `<p>${escapeHtml(p)}</p>`).join(""),
+        status: `${chapterName} · 1 / ${book.totalPages}`,
+        progress: 100 / book.totalPages,
+      })}
       <div>
         <h1>Try it with a sample book</h1>
         <p class="subtitle">This demo reader has <em>${escapeHtml(book.title)}</em> open at the first page.
           Connect it to ${client}, then ask about the book in a chat. For example:</p>
         <ul class="prompts">${DEMO_PROMPTS.map(p => `<li>${escapeHtml(p)}</li>`).join("")}</ul>
-        <p class="note">In the demo, page turns, highlights and notes aren't saved. To use your own reader,
-          <a href="${SETUP_URL}" target="_blank" rel="noopener">install the KOReader plugin</a>,
+        <p class="note">The reader opens in a new tab, where you can watch it turn pages and show
+          highlights while you chat. (If it doesn't open, ask ${client} for the demo reader's link.)
+          To use your own reader later, <a href="${SETUP_URL}" target="_blank" rel="noopener">install the KOReader plugin</a>,
           then disconnect and reconnect this connector in ${client} and enter the code from your reader.</p>
         ${opts.error ? `<div class="error" style="margin-top:16px">${escapeHtml(opts.error)}</div>` : ""}
-        <form method="POST" action="/authorize" data-once="Connecting…">
+        <form method="POST" action="/authorize" data-once="Connecting…" id="connect-demo">
           <input type="hidden" name="oauth_state" value="${escapeHtml(opts.oauthState)}">
           <input type="hidden" name="step" value="demo">
-          <button type="submit">Connect the demo to ${client}</button>
+          <input type="hidden" name="view" value="${view}">
+          <button type="submit">Connect and open the reader</button>
         </form>
         <a class="back" href="javascript:history.back()">Back to the pairing code</a>
       </div>
     </main>
-    <script>${SUBMIT_ONCE_SCRIPT}</script>
+    <script>
+      ${SUBMIT_ONCE_SCRIPT}
+      // This window goes back to the app; the reader stays open in a tab of its own
+      document.getElementById("connect-demo").addEventListener("submit", function () {
+        try { window.open("/demo/${view}", "_blank"); } catch (e) { /* blocked: the app can give the link */ }
+      });
+    </script>
   </body>
 </html>`;
 }
@@ -400,6 +427,7 @@ app.post("/authorize", async (c) => {
 
   let deviceId: string;
   let demo = false;
+  let demoView = "";
   try {
     if (step === "demo" && wantsDemo) {
       // Anyone can do this, so it is counted per IP and relay-wide
@@ -414,11 +442,14 @@ app.post("/authorize", async (c) => {
         return c.html(renderDemoPage({
           oauthState,
           clientName: clientInfo.clientName,
+          view: field("view"),
           error: body.error || "The demo isn't available right now. Please try again later.",
         }), res.status === 429 ? 429 : 503);
       }
       demo = true;
       deviceId = DEMO_DEVICE_ID;
+      const requestedView = field("view");
+      demoView = DEMO_VIEW_ID_PATTERN.test(requestedView) ? requestedView : crypto.randomUUID();
     } else if (pairingCode) {
       const stub = c.env.PAIRING_INDEX.get(c.env.PAIRING_INDEX.idFromName("global"));
       const res = await stub.fetch(new Request("http://internal/redeem", {
@@ -494,7 +525,7 @@ app.post("/authorize", async (c) => {
       },
       scope: oauthReqInfo.scope,
       // demoSession marks demo grants and keeps each one's demo state apart
-      props: demo ? { deviceId, demoSession: crypto.randomUUID() } : { deviceId, ...(memoryKey ? { memoryKey } : {}) },
+      props: demo ? { deviceId, demoSession: demoView } : { deviceId, ...(memoryKey ? { memoryKey } : {}) },
     });
     console.log(JSON.stringify({ event: "authorize", deviceId, method: demo ? "demo" : pairingCode ? "pairing-code" : "passcode", clientName }));
     if (memoryKey) {
@@ -653,6 +684,158 @@ app.delete("/connected-apps/:id", async (c) => {
   // of the app's private key: it can never open a snapshot again
   await c.env.OAUTH_PROVIDER.revokeGrant(grantId, auth.deviceId);
   return c.json({ ok: true });
+});
+
+/**
+ * The demo reader's own page: the reader as the signed-in app leaves it,
+ * kept up to date while it is open.
+ */
+function renderDemoViewPage(view: string): string {
+  const book = demoOpening();
+  return `<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>KOReader demo reader</title>
+    <link rel="icon" href="/favicon.png" type="image/png">
+    <meta name="robots" content="noindex">
+    <style>
+      ${BASE_STYLES}
+      body { align-items: flex-start; }
+      .layout { width: 100%; max-width: 980px; display: grid; grid-template-columns: minmax(0, 11fr) minmax(0, 9fr); gap: 36px; align-items: start; }
+      @media (max-width: 760px) { .layout { grid-template-columns: 1fr; gap: 20px; } }
+      ${READER_STYLES}
+      .reader { width: min(100%, 520px); margin: 0 auto; }
+      .page { font-size: 3.6cqw; }
+      .text { overflow-y: auto; scrollbar-width: none; }
+      .side h1 { margin-bottom: 8px; }
+      .side p { color: #4b5563; font-size: 14px; line-height: 1.5; margin: 0 0 12px; }
+      .live { display: inline-flex; align-items: center; gap: 6px; font-size: 12.5px; color: #4b5563; margin-bottom: 14px; }
+      .live::before { content: ""; width: 8px; height: 8px; border-radius: 50%; background: #16a34a; }
+      .live.paused::before { background: #9ca3af; }
+      .live button { width: auto; margin: 0 0 0 4px; padding: 2px 10px; font-size: 12.5px; }
+      .prompts { list-style: none; margin: 0 0 18px; padding: 0; display: grid; gap: 8px; }
+      .prompts li { background: #fff; border-radius: 10px; padding: 9px 12px; font-size: 14px; line-height: 1.4; box-shadow: 0 1px 3px rgba(0,0,0,0.06); }
+      .notes { display: grid; gap: 8px; margin: 0 0 18px; padding: 0; list-style: none; }
+      .notes li { background: #fffbea; border: 1px solid #f3e3a6; border-radius: 10px; padding: 9px 12px; font-size: 13.5px; line-height: 1.45; white-space: pre-wrap; }
+      .notes q { display: block; color: #6b7280; font-style: italic; margin-bottom: 4px; }
+      .small { font-size: 12.5px !important; color: #6b7280 !important; }
+    </style>
+  </head>
+  <body>
+    <div class="layout">
+      ${readerMarkup({ id: "reader", head: book.title, text: "", status: "", progress: 0 })}
+      <div class="side">
+        <h1>The demo reader</h1>
+        <div class="live" id="live">Live</div>
+        <p>This is the e-reader your AI app is connected to. Keep this tab open next to your chat: when the
+          assistant turns a page or saves a highlight, it shows up here, as it would on your own reader.</p>
+        <p><strong>Try asking:</strong></p>
+        <ul class="prompts">${DEMO_PROMPTS.map(p => `<li>${escapeHtml(p)}</li>`).join("")}</ul>
+        <div id="notes-box" hidden>
+          <p><strong>Highlights and notes on this page</strong></p>
+          <ul class="notes" id="notes"></ul>
+        </div>
+        <p class="small">Want this with your own books? <a href="${SETUP_URL}" target="_blank" rel="noopener">Install the KOReader plugin</a>,
+          then disconnect and reconnect the connector in your AI app and enter the code from your reader.
+          The demo is forgotten after a day without use.</p>
+      </div>
+    </div>
+    <script>
+      (function () {
+        var stateUrl = "/demo/${view}/state";
+        var text = document.getElementById("reader-text");
+        var status = document.getElementById("reader-status");
+        var page = text.closest(".page");
+        var live = document.getElementById("live");
+        var notesBox = document.getElementById("notes-box");
+        var notes = document.getElementById("notes");
+        var version = -1, shownPage = 0, idleSince = Date.now(), timer = null;
+        var POLL_MS = 3000, IDLE_MS = 15 * 60 * 1000;
+
+        function el(tag, cls, content) {
+          var node = document.createElement(tag);
+          if (cls) node.className = cls;
+          if (content !== undefined) node.textContent = content;
+          return node;
+        }
+        function render(s) {
+          text.textContent = "";
+          notes.textContent = "";
+          var noted = 0;
+          s.paragraphs.forEach(function (runs, i) {
+            var p = el("p", i === 0 && s.chapterStart ? "chapter" : "");
+            runs.forEach(function (run) {
+              if (run.mark) {
+                var m = el("mark", run.note ? "has-note" : "", run.text);
+                p.appendChild(m);
+                var item = el("li");
+                item.appendChild(el("q", "", run.text));
+                if (run.note) item.appendChild(document.createTextNode(run.note));
+                notes.appendChild(item);
+                noted++;
+              } else {
+                p.appendChild(document.createTextNode(run.text));
+              }
+            });
+            text.appendChild(p);
+          });
+          notesBox.hidden = noted === 0;
+          status.textContent = s.chapter + " · " + s.page + " / " + s.totalPages;
+          page.style.setProperty("--progress", Math.max(1, Math.round(100 * s.page / s.totalPages)) + "%");
+          // Bring the first highlight into view, else the top of a new page
+          var mark = text.querySelector("mark");
+          if (mark) text.scrollTop = Math.max(0, mark.offsetTop - text.offsetTop - text.clientHeight / 3);
+          else if (s.page !== shownPage) text.scrollTop = 0;
+          shownPage = s.page;
+        }
+        function setLive(on) {
+          live.className = on ? "live" : "live paused";
+          live.textContent = on ? "Live" : "Paused";
+          if (!on) {
+            var resume = el("button", "secondary", "Resume");
+            resume.type = "button";
+            resume.onclick = function () { idleSince = Date.now(); setLive(true); poll(); };
+            live.appendChild(resume);
+          }
+        }
+        function poll() {
+          clearTimeout(timer);
+          if (document.hidden) return;
+          if (Date.now() - idleSince > IDLE_MS) { setLive(false); return; }
+          fetch(stateUrl, { cache: "no-store" })
+            .then(function (r) { if (!r.ok) throw new Error(r.status); return r.json(); })
+            .then(function (s) {
+              if (s.version !== version) { version = s.version; idleSince = Date.now(); render(s); }
+            })
+            .catch(function () {})
+            .then(function () { timer = setTimeout(poll, POLL_MS); });
+        }
+        document.addEventListener("visibilitychange", function () {
+          if (!document.hidden) { idleSince = Date.now(); setLive(true); poll(); }
+        });
+        poll();
+      })();
+    </script>
+  </body>
+</html>`;
+}
+
+/**
+ * GET /demo/:view - The demo reader's page; GET /demo/:view/state - what it shows
+ */
+app.get("/demo/:view", (c) => {
+  const view = c.req.param("view");
+  if (!demoEnabled(c.env) || !DEMO_VIEW_ID_PATTERN.test(view)) return c.text("Not Found", 404);
+  return c.html(renderDemoViewPage(view));
+});
+app.get("/demo/:view/state", async (c) => {
+  const view = c.req.param("view");
+  if (!demoEnabled(c.env) || !DEMO_VIEW_ID_PATTERN.test(view)) return c.json({ error: "Not Found" }, 404);
+  const stub = c.env.DEMO_READERS.get(c.env.DEMO_READERS.idFromName(view));
+  const res = await stub.fetch(new Request("http://internal/state"));
+  return new Response(await res.text(), { status: res.status, headers: { "Content-Type": "application/json", "Cache-Control": "no-store" } });
 });
 
 /**

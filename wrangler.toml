@@ -32,6 +32,10 @@ class_name = "MCPRelay"
 name = "PAIRING_INDEX"
 class_name = "PairingIndex"
 
+[[durable_objects.bindings]]
+name = "DEMO_READERS"
+class_name = "DemoReader"
+
 # Migrations for Durable Objects
 [[migrations]]
 tag = "v1"
@@ -40,6 +44,10 @@ new_sqlite_classes = ["MCPRelay"]
 [[migrations]]
 tag = "v2"
 new_sqlite_classes = ["PairingIndex"]
+
+[[migrations]]
+tag = "v3"
+new_sqlite_classes = ["DemoReader"]
 
 # Development settings
 [dev]

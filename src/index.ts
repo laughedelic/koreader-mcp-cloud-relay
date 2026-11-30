@@ -11,7 +11,7 @@
 import { OAuthProvider } from "@cloudflare/workers-oauth-provider";
 import { AuthHandler } from "./auth-handler";
 import type { Env } from "./types";
-import { DEMO_DEVICE_ID, DEMO_GRANT_TTL_SECONDS, demoEnabled, handleDemoMcp } from "./demo";
+import { DEMO_DEVICE_ID, DEMO_GRANT_TTL_SECONDS, DEMO_VIEW_ID_PATTERN, demoEnabled } from "./demo";
 import { generateAppKey, openSnapshot, parseAppKey, publicJwk, upgradedKeyId, type AppKey } from "./memory-crypto";
 import { OFFLINE_FRAME_HEADER, decodeOfflineFrame } from "./offline-frame";
 import { handleOfflineMcp, offlineRequestReadsBook, parseSnapshot, type OfflineContext } from "./offline";
@@ -23,6 +23,7 @@ const SNAPSHOT_HARD_LIMIT = 1024 * 1024;
 // Re-export the Durable Object class
 export { MCPRelay } from "./relay";
 export { PairingIndex } from "./pairing";
+export { DemoReader } from "./demo";
 
 /**
  * MCP API Handler - handles authenticated MCP requests
@@ -96,7 +97,8 @@ const mcpApiHandler = {
     // The built-in demo reader answers in the Worker itself
     // Only demo grants (marked with demoSession), and only while the demo is on
     if (deviceId === DEMO_DEVICE_ID) {
-      if (!demoEnabled(typedEnv) || !contextProps?.demoSession) {
+      const view = contextProps?.demoSession;
+      if (!demoEnabled(typedEnv) || !view || !DEMO_VIEW_ID_PATTERN.test(view)) {
         return new Response(JSON.stringify({
           jsonrpc: "2.0",
           error: { code: -32001, message: "The demo reader is not available" },
@@ -106,7 +108,11 @@ const mcpApiHandler = {
           headers: { "Content-Type": "application/json" },
         });
       }
-      return handleDemoMcp(request, contextProps.demoSession);
+      // Each demo sign-in has its own reader, which its demo page shows
+      const stub = typedEnv.DEMO_READERS.get(typedEnv.DEMO_READERS.idFromName(view));
+      const headers = new Headers(request.headers);
+      headers.set("X-Demo-View-Url", `${new URL(request.url).origin}/demo/${view}`);
+      return stub.fetch(new Request("http://internal/mcp", { method: request.method, headers, body: request.body }));
     }
 
     // Get the Durable Object for this device
