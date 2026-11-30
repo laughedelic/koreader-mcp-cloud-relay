@@ -65,7 +65,7 @@ export function demoOpening(): { title: string; author: string; chapter: string;
 
 const PROTOCOL_VERSIONS = ["2025-11-25", "2025-06-18", "2025-03-26"];
 const META_PROTOCOL_VERSION = "io.modelcontextprotocol/protocolVersion";
-const PAGE_CHARS = 1800;
+const PAGE_CHARS = 1300;
 const MAX_ANNOTATIONS = 50;
 const MAX_NOTE_CHARS = 4000;
 const NOTE_FORMATS = ["plain", "markdown", "html"];
