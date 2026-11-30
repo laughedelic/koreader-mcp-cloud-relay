@@ -149,13 +149,13 @@ export class App {
     await this.signIn({ pairing_code: code });
   }
 
-  /** "Try it with a sample book": the preview page, then connect from it */
+  /** "Try it with a sample book" on the sign-in page */
   async pairDemo() {
-    await this.signIn({ step: "demo" }, { step: "demo-preview" });
+    await this.signIn({ step: "demo" }, "try-demo");
   }
 
-  /** Register, open the sign-in page, send `form` (after `preview`), exchange the code */
-  async signIn(form, preview) {
+  /** Register, open the sign-in page, send `form` (plus the hidden fields of form `formId`), exchange the code */
+  async signIn(form, formId) {
     let res = await fetch(`${BASE}/oauth/register`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
@@ -186,15 +186,12 @@ export class App {
     const oauthState = this.signInPage.match(/name="oauth_state"\s+value="([^"]+)"/)?.[1];
     assert.ok(oauthState, "sign-in page carries the OAuth state");
 
-    if (preview) {
-      res = await fetch(`${BASE}/authorize`, {
-        method: "POST",
-        body: new URLSearchParams({ oauth_state: oauthState, ...preview }),
-      });
-      this.previewPage = await res.text();
-      assert.equal(res.status, 200, this.previewPage);
-      // Fields the preview's own form carries (such as the demo page's ID)
-      for (const [, name, value] of this.previewPage.matchAll(/<input type="hidden" name="(\w+)" value="([^"]*)">/g)) {
+    if (formId) {
+      // Fields that form carries (such as the demo page's ID)
+      const formHtml = this.signInPage.slice(this.signInPage.indexOf(`id="${formId}"`));
+      const end = formHtml.indexOf("</form>");
+      assert.ok(end > 0, `sign-in page has form ${formId}`);
+      for (const [, name, value] of formHtml.slice(0, end).matchAll(/<input type="hidden" name="(\w+)" value="([^"]*)">/g)) {
         if (name !== "oauth_state" && name !== "step") form = { ...form, [name]: value };
       }
       this.view = form.view;

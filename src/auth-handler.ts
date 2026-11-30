@@ -65,7 +65,7 @@ interface LoginPageOptions {
   offerDemo?: boolean;
 }
 
-/** Light page styles shared by the sign-in page and the demo preview */
+/** Light page styles shared by the sign-in page and the demo reader page */
 const BASE_STYLES = `
       * { box-sizing: border-box; }
       body {
@@ -112,6 +112,8 @@ const SUBMIT_ONCE_SCRIPT = `
 function renderLoginPage(opts: LoginPageOptions): string {
   const client = opts.clientName ? escapeHtml(opts.clientName.slice(0, 80)) : "Your AI app";
   const legacyOpen = opts.showLegacy || !!opts.lockedDeviceId;
+  // The demo page's ID, made now so the button can open it in a new tab
+  const demoView = opts.offerDemo ? crypto.randomUUID() : "";
   const deviceIdField = opts.lockedDeviceId
     ? `<input type="hidden" name="device_id" value="${escapeHtml(opts.lockedDeviceId)}">
        <div class="device-info">Connecting to device: <code>${escapeHtml(opts.lockedDeviceId)}</code></div>`
@@ -188,10 +190,12 @@ ${BASE_STYLES}
         <button type="submit" id="connect">Connect</button>
       </form>
 
-      ${opts.offerDemo ? `<form method="POST" action="/authorize" class="demo-offer">
+      ${demoView ? `<form method="POST" action="/authorize" class="demo-offer" id="try-demo" data-once="Connecting\u2026">
         <input type="hidden" name="oauth_state" value="${escapeHtml(opts.oauthState)}">
-        <input type="hidden" name="step" value="demo-preview">
-        <p><strong>No KOReader at hand?</strong> Try it first with a sample book on a demo reader.</p>
+        <input type="hidden" name="step" value="demo">
+        <input type="hidden" name="view" value="${demoView}">
+        <p><strong>No KOReader at hand?</strong> Try it first with a sample book on a demo reader.
+          It opens in a new tab, so you can watch it while you chat.</p>
         <button type="submit" class="secondary">Try it with a sample book</button>
       </form>` : ""}
     </div>
@@ -207,6 +211,13 @@ ${BASE_STYLES}
         });
         // A code works once: submit it only once, and show that it was sent
         ${SUBMIT_ONCE_SCRIPT}
+        // The demo: this window goes back to the app, the reader opens in a tab of its own
+        var demo = document.getElementById("try-demo");
+        if (demo) {
+          demo.addEventListener("submit", function () {
+            try { window.open("/demo/" + demo.elements.view.value, "_blank"); } catch (e) { /* blocked: the app can give the link */ }
+          });
+        }
       })();
     </script>
   </body>
@@ -341,77 +352,6 @@ const PROMPT_SCRIPT = `
         });
       });`;
 
-/**
- * The step between "Try it with a sample book" and connecting: the demo
- * reader as it would look, and what to ask it. Connecting happens only
- * from here, so the page doesn't vanish into the app before it is read.
- */
-function renderDemoPage(opts: { oauthState: string; clientName?: string; error?: string; view?: string }): string {
-  const client = opts.clientName ? escapeHtml(opts.clientName.slice(0, 80)) : "your AI app";
-  // The demo page's ID, made now so the button can open it in a new tab
-  // while this window goes back to the app
-  const view = opts.view && DEMO_VIEW_ID_PATTERN.test(opts.view) ? opts.view : crypto.randomUUID();
-  const book = demoOpening();
-  const chapterName = book.chapter.replace(/^CHAPTER [IVXLC]+\.\s*/, "");
-  return `<!DOCTYPE html>
-<html lang="en">
-  <head>
-    <meta charset="UTF-8">
-    <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>Try KOReader with a sample book</title>
-    <link rel="icon" href="/favicon.png" type="image/png">
-    <style>
-      ${BASE_STYLES}
-      .card { max-width: 820px; display: grid; grid-template-columns: minmax(0, 5fr) minmax(0, 6fr); gap: 32px; align-items: center; }
-      @media (max-width: 680px) {
-        .card { grid-template-columns: 1fr; gap: 22px; padding: 22px; }
-        .reader { width: min(100%, 250px); margin: 0 auto; }
-      }
-      ${READER_STYLES}
-      ${PROMPT_STYLES}
-      .note { font-size: 12.5px; color: #6b7280; line-height: 1.5; margin: 0; }
-      .back { display: block; text-align: center; margin-top: 12px; font-size: 13px; color: #4b5563; }
-    </style>
-  </head>
-  <body>
-    <main class="card">
-      ${readerMarkup({
-        head: book.title,
-        text: `<p class="chapter">${escapeHtml(book.chapter)}</p>` + book.paragraphs.map(p => `<p>${escapeHtml(p)}</p>`).join(""),
-        status: `${chapterName} · 1 / ${book.totalPages}`,
-        progress: 100 / book.totalPages,
-      })}
-      <div>
-        <h1>Try it with a sample book</h1>
-        <p class="subtitle">This demo reader has <em>${escapeHtml(book.title)}</em> open at the first page.
-          Connect it to ${client}, then ask about the book in a chat. For example:</p>
-        ${promptList()}
-        <p class="note">The reader opens in a new tab, where you can watch it turn pages and show
-          highlights while you chat. (If it doesn't open, ask ${client} for the demo reader's link.)
-          To use your own reader later, <a href="${SETUP_URL}" target="_blank" rel="noopener">install the KOReader plugin</a>,
-          then disconnect and reconnect this connector in ${client} and enter the code from your reader.</p>
-        ${opts.error ? `<div class="error" style="margin-top:16px">${escapeHtml(opts.error)}</div>` : ""}
-        <form method="POST" action="/authorize" data-once="Connecting…" id="connect-demo">
-          <input type="hidden" name="oauth_state" value="${escapeHtml(opts.oauthState)}">
-          <input type="hidden" name="step" value="demo">
-          <input type="hidden" name="view" value="${view}">
-          <button type="submit">Connect and open the reader</button>
-        </form>
-        <a class="back" href="javascript:history.back()">Back to the pairing code</a>
-      </div>
-    </main>
-    <script>
-      ${SUBMIT_ONCE_SCRIPT}
-      ${PROMPT_SCRIPT}
-      // This window goes back to the app; the reader stays open in a tab of its own
-      document.getElementById("connect-demo").addEventListener("submit", function () {
-        try { window.open("/demo/${view}", "_blank"); } catch (e) { /* blocked: the app can give the link */ }
-      });
-    </script>
-  </body>
-</html>`;
-}
-
 /** The demo is offered unless it is off, or the sign-in is for one particular reader */
 function offersDemo(env: Env, lockedDeviceId: string | undefined): boolean {
   return demoEnabled(env) && (!lockedDeviceId || lockedDeviceId === DEMO_DEVICE_ID);
@@ -479,7 +419,7 @@ app.post("/authorize", async (c) => {
   const resource = Array.isArray(oauthReqInfo.resource) ? oauthReqInfo.resource[0] : oauthReqInfo.resource;
   const lockedDeviceId = extractDeviceIdFromResource(resource) || undefined;
 
-  const fail = (error: string, status: 400 | 401 | 429 | 500 = 401, showLegacy = false) => c.html(renderLoginPage({
+  const fail = (error: string, status: 400 | 401 | 429 | 500 | 503 = 401, showLegacy = false) => c.html(renderLoginPage({
     oauthState,
     clientName: clientInfo.clientName,
     error,
@@ -489,17 +429,14 @@ app.post("/authorize", async (c) => {
     offerDemo: offersDemo(c.env, lockedDeviceId),
   }), status);
 
-  // "Try it with a sample book": first the demo reader and what to ask it
-  const wantsDemo = (step === "demo-preview" || step === "demo") && offersDemo(c.env, lockedDeviceId);
-  if (step === "demo-preview" && wantsDemo) {
-    return c.html(renderDemoPage({ oauthState, clientName: clientInfo.clientName }));
-  }
+  // "Try it with a sample book"
+  const wantsDemo = step === "demo" && offersDemo(c.env, lockedDeviceId);
 
   let deviceId: string;
   let demo = false;
   let demoView = "";
   try {
-    if (step === "demo" && wantsDemo) {
+    if (wantsDemo) {
       // Anyone can do this, so it is counted per IP and relay-wide
       const stub = c.env.PAIRING_INDEX.get(c.env.PAIRING_INDEX.idFromName("global"));
       const res = await stub.fetch(new Request("http://internal/demo", {
@@ -509,12 +446,7 @@ app.post("/authorize", async (c) => {
       }));
       if (!res.ok) {
         const body = await res.json().catch(() => ({})) as { error?: string };
-        return c.html(renderDemoPage({
-          oauthState,
-          clientName: clientInfo.clientName,
-          view: field("view"),
-          error: body.error || "The demo isn't available right now. Please try again later.",
-        }), res.status === 429 ? 429 : 503);
+        return fail(body.error || "The demo isn't available right now. Please try again later.", res.status === 429 ? 429 : 503);
       }
       demo = true;
       deviceId = DEMO_DEVICE_ID;

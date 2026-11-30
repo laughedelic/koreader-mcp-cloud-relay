@@ -640,7 +640,9 @@ export class DemoReader implements DurableObject {
       });
     }
     if (path === "/mcp" && current.ended) {
-      // Same shape as the relay's own expired-token answer, so the app offers to sign in again
+      // Same shape as the relay's own expired-token answer, so the app offers to sign in again.
+      // Drain the request first: answering before it is read throws in the runtime
+      await request.arrayBuffer().catch(() => undefined);
       const viewUrl = request.headers.get("X-Demo-View-Url") || "";
       const origin = viewUrl ? new URL(viewUrl).origin : "";
       const description = "The demo has ended. Sign in again with the pairing code from your reader.";
