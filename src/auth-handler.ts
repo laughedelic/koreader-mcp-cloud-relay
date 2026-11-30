@@ -742,6 +742,9 @@ function renderDemoViewPage(view: string): string {
       .notes li { background: #fffbea; border: 1px solid #f3e3a6; border-radius: 10px; padding: 9px 12px; font-size: 13.5px; line-height: 1.45; white-space: pre-wrap; }
       .notes q { display: block; color: #6b7280; font-style: italic; margin-bottom: 4px; }
       .small { font-size: 12.5px !important; color: #6b7280 !important; }
+      .switch, .ended { border-top: 1px solid #e5e7eb; padding-top: 14px; margin-top: 4px; }
+      .switch button, .ended button { margin-top: 8px; }
+      .ended { background: #f0fdf4; border: 1px solid #bbf7d0; border-radius: 10px; padding: 12px 14px; margin-bottom: 12px; }
     </style>
   </head>
   <body>
@@ -759,9 +762,24 @@ function renderDemoViewPage(view: string): string {
           <p><strong>Highlights and notes on this page</strong></p>
           <ul class="notes" id="notes"></ul>
         </div>
-        <p class="small">Want this with your own books? <a href="${SETUP_URL}" target="_blank" rel="noopener">Install the KOReader plugin</a>,
-          then disconnect and reconnect the connector in your AI app and enter the code from your reader.
-          The demo is forgotten after a day without use.</p>
+        <div class="switch" id="switch">
+          <p><strong>Ready for your own books?</strong> <a href="${SETUP_URL}" target="_blank" rel="noopener">Install the KOReader plugin</a>
+            and turn on its MCP server. Then switch this connector over to your reader:</p>
+          <button type="button" class="secondary" id="switch-start">Switch to my own reader</button>
+          <div id="switch-confirm" hidden>
+            <p class="small">This ends the demo. The next time your AI app talks to KOReader, it asks you to sign in again:
+              enter the code from your reader (<strong>MCP server &rsaquo; Connect an AI app</strong>).</p>
+            <button type="button" id="switch-yes">End the demo</button>
+            <button type="button" class="secondary" id="switch-no">Keep trying the demo</button>
+          </div>
+        </div>
+        <div class="ended" id="ended" hidden>
+          <p><strong>The demo has ended.</strong> Next time you ask your AI app about your book, it asks you to sign in
+            again (in Claude, it may show the connector as needing to reconnect). On the sign-in page, enter the code
+            from your reader: <strong>MCP server &rsaquo; Connect an AI app</strong>.</p>
+          <p class="small">No sign-in prompt? Disconnect and reconnect the connector in your AI app instead.</p>
+        </div>
+        <p class="small">The demo is forgotten after a day without use.</p>
       </div>
     </div>
     <script>
@@ -811,12 +829,39 @@ function renderDemoViewPage(view: string): string {
           if (mark) text.scrollTop = Math.max(0, mark.offsetTop - text.offsetTop - text.clientHeight / 3);
           else if (s.page !== shownPage) text.scrollTop = 0;
           shownPage = s.page;
-          prev.disabled = s.page <= 1;
-          next.disabled = s.page >= s.totalPages;
+          prev.disabled = s.page <= 1 || s.ended;
+          next.disabled = s.page >= s.totalPages || s.ended;
+          if (s.ended) showEnded();
         }
+        var ended = false;
+        function showEnded() {
+          ended = true;
+          clearTimeout(timer);
+          document.getElementById("switch").hidden = true;
+          document.getElementById("ended").hidden = false;
+          live.className = "live paused";
+          live.textContent = "Demo ended";
+        }
+        document.getElementById("switch-start").onclick = function () {
+          this.hidden = true;
+          document.getElementById("switch-confirm").hidden = false;
+        };
+        document.getElementById("switch-no").onclick = function () {
+          document.getElementById("switch-confirm").hidden = true;
+          document.getElementById("switch-start").hidden = false;
+        };
+        document.getElementById("switch-yes").onclick = function () {
+          var button = this;
+          button.disabled = true;
+          fetch("/demo/${view}/end", { method: "POST" })
+            .then(function (r) { if (!r.ok) throw new Error(r.status); return r.json(); })
+            .then(function (s) { version = s.version; render(s); })
+            .catch(function () { button.disabled = false; });
+        };
         var prev = document.querySelector(".turn.prev");
         var next = document.querySelector(".turn.next");
         function turn(by) {
+          if (ended) return;
           idleSince = Date.now();
           setLive(true);
           fetch("/demo/${view}/turn", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ by: by }) })
@@ -846,7 +891,7 @@ function renderDemoViewPage(view: string): string {
         }
         function poll() {
           clearTimeout(timer);
-          if (document.hidden) return;
+          if (document.hidden || ended) return;
           if (Date.now() - idleSince > IDLE_MS) { setLive(false); return; }
           fetch(stateUrl, { cache: "no-store" })
             .then(function (r) { if (!r.ok) throw new Error(r.status); return r.json(); })
@@ -857,7 +902,7 @@ function renderDemoViewPage(view: string): string {
             .then(function () { timer = setTimeout(poll, POLL_MS); });
         }
         document.addEventListener("visibilitychange", function () {
-          if (!document.hidden) { idleSince = Date.now(); setLive(true); poll(); }
+          if (!document.hidden && !ended) { idleSince = Date.now(); setLive(true); poll(); }
         });
         poll();
       })();
@@ -873,6 +918,13 @@ app.get("/demo/:view", (c) => {
   const view = c.req.param("view");
   if (!demoEnabled(c.env) || !DEMO_VIEW_ID_PATTERN.test(view)) return c.text("Not Found", 404);
   return c.html(renderDemoViewPage(view));
+});
+app.post("/demo/:view/end", async (c) => {
+  const view = c.req.param("view");
+  if (!demoEnabled(c.env) || !DEMO_VIEW_ID_PATTERN.test(view)) return c.json({ error: "Not Found" }, 404);
+  const stub = c.env.DEMO_READERS.get(c.env.DEMO_READERS.idFromName(view));
+  const res = await stub.fetch(new Request("http://internal/end", { method: "POST" }));
+  return new Response(await res.text(), { status: res.status, headers: { "Content-Type": "application/json", "Cache-Control": "no-store" } });
 });
 app.post("/demo/:view/turn", async (c) => {
   const view = c.req.param("view");
