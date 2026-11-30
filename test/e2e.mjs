@@ -317,10 +317,8 @@ async function main() {
   const demo = new App("Demo App");
   await demo.pairDemo();
   assert.match(demo.signInPage, /Try it with a sample book/);
-  assert.match(demo.previewPage, /Alice/);
-  assert.match(demo.previewPage, /Connect and open the reader/);
   assert.match(demo.view || "", /^[0-9a-f-]{36}$/);
-  ok("sign-in page offers the demo, with a preview before connecting");
+  ok("sign-in page offers the demo and connects to it in one step");
   result = await demo.tool("get_reading_context");
   assert.match(result.text, /Alice's Adventures in Wonderland/);
   assert.match(result.text, /KOReader MCP demo/);
