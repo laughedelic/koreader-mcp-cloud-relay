@@ -296,9 +296,9 @@ function readerMarkup(opts: { head: string; text: string; status: string; progre
 /** Things to ask the demo reader, shown before connecting to it */
 const DEMO_PROMPTS = [
   "What am I reading in KOReader? Explain this page in a few sentences.",
-  "Find where Alice cries a pool of tears and take me there.",
   "Highlight Alice's line about a book without pictures and add a note on why it matters.",
-  "Quiz me on the first chapter.",
+  "Find where Alice cries a pool of tears and take me there.",
+  "Quiz me on what I've read so far.",
 ];
 
 /** The prompts as buttons that copy themselves, to paste into a chat */
