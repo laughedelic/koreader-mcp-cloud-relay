@@ -257,7 +257,8 @@ const READER_STYLES = `
       }
       .turn:hover span, .turn:focus-visible span { opacity: 0.55; }
       .turn:focus-visible { outline: none; }
-      .turn:disabled { cursor: default; }
+      /* button:disabled in the base styles would paint the disabled side grey */
+      .turn:disabled { cursor: default; background: transparent; }
       .turn:disabled span { opacity: 0 !important; }
       @media (hover: none) { .turn span { opacity: 0.25; } }
       .text mark.has-note::after { content: "\\270E"; font-size: 0.9em; margin-left: 0.2em; }
