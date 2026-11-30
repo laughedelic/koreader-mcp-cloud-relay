@@ -11,7 +11,7 @@
 import { OAuthProvider } from "@cloudflare/workers-oauth-provider";
 import { AuthHandler } from "./auth-handler";
 import type { Env } from "./types";
-import { DEMO_DEVICE_ID, handleDemoMcp } from "./demo";
+import { DEMO_DEVICE_ID, DEMO_GRANT_TTL_SECONDS, demoEnabled, handleDemoMcp } from "./demo";
 import { generateAppKey, openSnapshot, parseAppKey, publicJwk, upgradedKeyId, type AppKey } from "./memory-crypto";
 import { OFFLINE_FRAME_HEADER, decodeOfflineFrame } from "./offline-frame";
 import { handleOfflineMcp, offlineRequestReadsBook, parseSnapshot, type OfflineContext } from "./offline";
@@ -94,10 +94,9 @@ const mcpApiHandler = {
     }
 
     // The built-in demo reader answers in the Worker itself
-    // Only grants made with the demo code (marked with demoSession), and only
-    // while the demo is enabled
+    // Only demo grants (marked with demoSession), and only while the demo is on
     if (deviceId === DEMO_DEVICE_ID) {
-      if (!typedEnv.DEMO_PAIRING_CODE || !contextProps?.demoSession) {
+      if (!demoEnabled(typedEnv) || !contextProps?.demoSession) {
         return new Response(JSON.stringify({
           jsonrpc: "2.0",
           error: { code: -32001, message: "The demo reader is not available" },
@@ -211,9 +210,13 @@ const oauthProvider = new OAuthProvider({
   // next time they refresh their token (new pairings get one right away,
   // see auth-handler.ts). The device's object learns the public key from
   // the app's next request.
+  // Demo grants expire, since anyone can make one.
   tokenExchangeCallback: async ({ grantType, clientId, props }) => {
-    if (grantType !== "refresh_token" || !props || typeof props !== "object") return;
+    if (!props || typeof props !== "object") return;
     const current = props as { deviceId?: string; demoSession?: string; memoryKey?: unknown };
+    if (grantType === "authorization_code") {
+      return current.demoSession ? { refreshTokenTTL: DEMO_GRANT_TTL_SECONDS } : undefined;
+    }
     if (!current.deviceId || current.demoSession || parseAppKey(current.memoryKey)) return;
     // The key ID is derived, so that disconnecting the app can find it
     const memoryKey = await generateAppKey(await upgradedKeyId(current.deviceId, clientId));
